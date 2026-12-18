@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pixel Cat
+GenericName=Desktop Pet
+Comment=A pixel cat that lives on your desktop
+Exec=pixelcat
+Icon=pixelcat
+Terminal=false
+Categories=Utility;Amusement;
+Keywords=cat;pet;pomodoro;desktop;
+StartupNotify=false

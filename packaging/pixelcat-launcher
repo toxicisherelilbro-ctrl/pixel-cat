@@ -1,0 +1,13 @@
+#!/bin/sh
+# Pixel Cat launcher
+if [ -n "$DISPLAY" ] && [ -z "$QT_QPA_PLATFORM" ]; then
+  QT_QPA_PLATFORM=xcb
+  export QT_QPA_PLATFORM
+fi
+for d in /usr/share/pixelcat "$HOME/.local/share/pixelcat"; do
+  if [ -f "$d/pixelcat.py" ]; then
+    exec python3 "$d/pixelcat.py" "$@"
+  fi
+done
+echo "Pixel Cat: pixelcat.py not found" >&2
+exit 1
