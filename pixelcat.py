@@ -326,7 +326,7 @@ _PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.\-]*$")
 
 # name -> how to install / check / launch it
 KNOWN_INSTALLS = {
-    "discord": {"apt": "discord",
+    "discord": {"apt": "discord", "flatpak": "com.discordapp.Discord",
                 "deb_url": "https://discord.com/api/download?platform=linux&format=deb",
                 "deb_file": "discord.deb", "check": ["discord"],
                 "launch": [["discord", "--disable-gpu"], ["discord"]]},
@@ -496,9 +496,11 @@ def _flatpak_install(app_id, runner):
         ok, out = _apt_install("flatpak", runner)
         if not ok:
             return False, out
-    runner.run(["flatpak", "remote-add", "--if-not-exists", "flathub",
+    runner.run(["flatpak", "remote-add", "--user", "--if-not-exists",
+                "flathub",
                 "https://dl.flathub.org/repo/flathub.flatpakrepo"])
-    rc, out = runner.run(["flatpak", "install", "-y", "flathub", app_id])
+    rc, out = runner.run(["flatpak", "install", "--user", "-y",
+                          "flathub", app_id])
     return rc == 0, out
 
 
@@ -684,6 +686,32 @@ def execute_action(text, runner=None, progress=None):
     math_reply = try_math(raw)
     if math_reply:
         return math_reply, True, "chat"
+
+    # ---- multi-intent queue: "install vlc and then open terminal"
+    if " and then " in t and not re.search(r"\b(note|write|saying)\b", t):
+        parts = re.split(r"\s+and then\s+", raw, flags=re.I)
+        if len(parts) > 1 and all(
+                re.match(r"(can you\s+)?(open|launch|start|close|install|"
+                         r"uninstall|update|play|search|download|run|"
+                         r"volume|mute|screenshot)", _norm(x))
+                for x in parts):
+            replies, all_did = [], True
+            for part in parts:
+                r, d, _k = execute_action(part, runner, progress)
+                replies.append(r); all_did = all_did and d
+            return "\n".join(replies), all_did, "action"
+
+    # ---- context: "open it" = last installed app
+    m = re.match(r"(open|launch|start|close|quit)\s+it$", t)
+    if m:
+        st = _load_install_state()
+        if st and st.get("app"):
+            if m.group(1) in ("close", "quit"):
+                reply, did = _close_app(st["app"], runner)
+            else:
+                reply, did = _launch_installed(st["app"], runner)
+            return reply, did, "action" if did else "chat"
+        return "open what adam? nothing installed yet", False, "chat"
 
     # ---- did you install it? (remember last install)
     if re.search(r"\b(did you install|is it installed|did it install|"
@@ -1592,6 +1620,7 @@ class ChatWindow(QWidget):
         self.controller.on_jump = lambda: self.cat.set_anim("jump", 1.2)
         self.controller.on_cheer = lambda: (self.cat.set_anim("jump", 1.2),
                                             self.cat.spawn_hearts(4))
+        self.busy = False
         self.progress_msg.connect(
             lambda msg: self.add_bubble(msg, mine=False))
         self.action_done.connect(self._finish_action)
@@ -1642,6 +1671,11 @@ class ChatWindow(QWidget):
         self.cat.set_anim("jump", 1.2)
 
         if is_long_action(text):
+            if self.busy:
+                self.add_bubble("still working on the last one adam, "
+                                "wait a bit 🐱", mine=False)
+                return
+            self.busy = True
             # install/download/update/... in a thread, UI stays alive,
             # progress bubbles in chat, no permission popups
             self.add_bubble("on it adam… 🐱", mine=False)
@@ -1664,6 +1698,7 @@ class ChatWindow(QWidget):
         QTimer.singleShot(450, reply)
 
     def _finish_action(self, answer, did, kind):
+        self.busy = False
         if kind == "feed":
             self.cat.feed()
         elif kind == "play":
