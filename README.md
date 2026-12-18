@@ -24,7 +24,7 @@ Type in chat:
 - `open youtube.com` · `what time is it` · `disk` · `battery` · `ram`
 - `what can you do` for the full list
 - `tell me whats 1+1` · `12*7` · `50% of 200` — maths answered in chat
-- One cat only: desktop sprite cat + header avatar
+- One cat only: big Kotlin-style desktop cat + header avatar (no cat under chat)
 
 Only disk-wiping commands (like `rm -rf /`) are refused.
 Shutdown/reboot only when clearly asked.

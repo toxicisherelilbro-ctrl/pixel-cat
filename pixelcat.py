@@ -15,8 +15,8 @@ import shutil, subprocess, sys, time
 
 VERSION = "2.2"
 CFG = os.path.expanduser("~/.config/pixelcat.json")
-W, H = 190, 185
-CAT_W = 112
+W, H = 230, 215
+CAT_W = 168
 IDLE_SLEEP = 90
 STRETCH_EVERY = 45 * 60
 WORK, BREAK = 25 * 60, 5 * 60
@@ -840,7 +840,7 @@ class ChatWindow(QWidget):
 
 
 class Cat(QWidget):
-    """Desktop sprite cat (Adam's poses), same as v2."""
+    """Desktop cat: Kotlin pixel-drawn cat, big. ONE cat total."""
     def __init__(self):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint |
@@ -913,7 +913,7 @@ class Cat(QWidget):
         now = time.time()
         for _ in range(n):
             self.hearts.append([W // 2 + random.randint(-38, 38),
-                                H - 105 + random.randint(-8, 8), now])
+                                H - 125 + random.randint(-8, 8), now])
 
     def pet(self, quiet=False):
         self.spawn_hearts(); self.bump_mood()
@@ -922,7 +922,7 @@ class Cat(QWidget):
 
     def feed(self):
         self.spawn_hearts(7); self.bump_mood()
-        self.set_anim("toilet", 2.2); self.say("yum yum, thank you adam", 4)
+        self.set_anim("jump", 1.4); self.say("yum yum, thank you adam", 4)
 
     def play(self):
         self.spawn_hearts(6); self.bump_mood()
@@ -951,7 +951,7 @@ class Cat(QWidget):
             self.chat = ChatWindow(self)
         scr = QApplication.primaryScreen().availableGeometry()
         x = min(self.x() - 120, scr.right() - 410)
-        y = max(scr.top() + 8, self.y() - 670)
+        y = max(scr.top() + 8, self.y() - 580)
         self.chat.move(max(scr.left() + 8, x), y)
         self.chat.show(); self.chat.raise_(); self.chat.input.setFocus()
 
@@ -983,60 +983,79 @@ class Cat(QWidget):
         self.hearts = [h for h in self.hearts if now - h[2] < 1.6]
         self.update()
 
-    def current_sprite(self, now):
-        if now - self.last_key < 0.45:
-            return "press-right-%d" % (1 + (self.tick // 2) % 2), 0
-        if now < self.anim_until:
-            a = self.anim
-            if a == "toilet":
-                return "toilet-paper-%d" % (1 + (self.tick // 4) % 2), 0
-            if a == "jump":
-                phase = self.anim_until - now
-                return ("jump" if phase > 0.35 else "jump-start"), \
-                    -int(26 * abs(math.sin(self.tick / 3.0)))
-            if a == "walk":
-                return "walk", -abs(int(4 * math.sin(self.tick / 2.0)))
-            if a == "stretch":
-                return "stretch", 0
-        return "jump-start", int(2 * math.sin(self.tick / 7.0))
-
     def paintEvent(self, _):
+        """Kotlin-style cat, big: black body, white square eyes, pink
+        nose, whiskers, tail. Animations in the same style."""
         now = time.time()
         p = QPainter(self)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
         sleeping = now - self.last_activity > IDLE_SLEEP
-        name, dy = self.current_sprite(now)
-        pix = self.sprites.get(name) or self.sprites.get("jump-start")
-        if pix:
-            scaled = pix.scaledToWidth(CAT_W, Qt.SmoothTransformation)
-            cur = self.cursor().pos()
-            ctr = self.mapToGlobal(self.rect().center())
-            face_right = (self.walk_dir > 0 if self.anim == "walk"
-                          and now < self.anim_until else cur.x() > ctr.x() + 40)
-            if face_right:
-                scaled = scaled.transformed(QTransform().scale(-1, 1))
-            x = (W - scaled.width()) // 2
-            y = H - scaled.height() - 8 + dy
-            p.save()
-            if self.drag is not None:
-                p.translate(W // 2, H // 2)
-                p.rotate(6 * math.sin(self.tick / 1.6))
-                p.translate(-W // 2, -H // 2)
+        typing = now - self.last_key < 0.45
+        anim = self.anim if now < self.anim_until else "idle"
+        ms = self.tick * 110
+        legs, dy, sx, sy = 0, int(2 * math.sin(self.tick / 7.0)), 1.0, 1.0
+        eyes = "blink" if sleeping or ms % 3800 < 150 else "open"
+        if typing:
+            legs = 1 + (self.tick // 2) % 2
+            dy = -abs(int(3 * math.sin(self.tick / 1.5)))
+        elif anim == "walk":
+            legs = 1 + (self.tick // 2) % 2
+            dy = -abs(int(4 * math.sin(self.tick / 2.0)))
+        elif anim == "jump":
+            eyes = "happy"
+            dy = -int(30 * abs(math.sin(self.tick / 3.0)))
+        elif anim == "stretch":
+            sx, sy, dy = 1.22, 0.78, 0
+        elif anim == "toilet":
+            eyes = "open"
+        if self.hearts:
+            eyes = "happy"
+        tail = TAIL_ORDER[(ms // 260) % 4]
+        cat_h = CAT_W * 16 / 22
+        x = (W - CAT_W) // 2
+        y = H - cat_h - 14 + dy
+        p.save()
+        if self.drag is not None:
+            p.translate(W // 2, H // 2)
+            p.rotate(6 * math.sin(self.tick / 1.6))
+            p.translate(-W // 2, -H // 2)
+        # soft mint glow so black cat pops on dark desktop
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(120, 255, 210, 22))
+        p.drawEllipse(QRectF(x - 14, y - 10, CAT_W + 28, cat_h + 22))
+        # face mouse / walk direction
+        cur = self.cursor().pos()
+        ctr = self.mapToGlobal(self.rect().center())
+        face_right = (self.walk_dir > 0 if anim == "walk"
+                      else cur.x() > ctr.x() + 40)
+        p.translate(W / 2, H - 14)
+        p.scale((-sx if face_right else sx), sy)
+        p.translate(-W / 2, -(H - 14))
+        draw_pixel_cat(p, QRectF(x, y, CAT_W, cat_h),
+                       eyes=eyes, legs=legs, tail=tail)
+        p.restore()
+        if typing:  # two grey keys under her paws
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(120, 255, 210, 20))
-            p.drawEllipse(x - 8, y - 6, scaled.width() + 16,
-                          scaled.height() + 12)
-            p.drawPixmap(x, y, scaled)
-            p.restore()
+            for i, kx in enumerate((W // 2 - 52, W // 2 + 8)):
+                pressed = (self.tick // 2) % 2 == i
+                p.setBrush(QColor("#9aa0aa" if pressed else "#c9ced6"))
+                p.drawRoundedRect(QRectF(kx, H - 20 + (3 if pressed else 0),
+                                         44, 15), 4, 4)
+        if anim == "toilet":  # toilet roll, unrolling
+            unroll = 26 + 18 * abs(math.sin(self.tick / 4.0))
+            p.setPen(Qt.NoPen); p.setBrush(QColor("#f2f2f2"))
+            p.drawRoundedRect(QRectF(18, H - 78, 34, 44), 8, 8)
+            p.drawRect(QRectF(24, H - 40, 22, unroll))
+            p.setBrush(QColor("#b9bec7"))
+            p.drawEllipse(QRectF(29, H - 68, 12, 14))
         p.setPen(QColor("#ff7fa5"))
-        p.setFont(QFont("sans-serif", 15, QFont.Bold))
+        p.setFont(QFont("sans-serif", 16, QFont.Bold))
         for hx, hy, born in self.hearts:
             p.drawText(hx, int(hy - (now - born) * 34), "♥")
         if sleeping:
             p.setPen(QColor("white"))
-            p.setFont(QFont("monospace", 13, QFont.Bold))
+            p.setFont(QFont("monospace", 14, QFont.Bold))
             off = (self.tick // 6) % 3
-            p.drawText(W - 42, 52 - off * 7, "z" * (off + 1))
+            p.drawText(W - 46, 56 - off * 7, "z" * (off + 1))
         text = ""
         if now < self.msg_until:
             text = self.msg
@@ -1045,10 +1064,10 @@ class Cat(QWidget):
             text = f"{'Work' if self.pomo == 'work' else 'Break'} " \
                    f"{left // 60:02d}:{left % 60:02d}"
         if text:
-            p.setFont(QFont("sans-serif", 9, QFont.Bold))
-            r = QRect(6, 4, W - 12, 30)
+            p.setFont(QFont("sans-serif", 10, QFont.Bold))
+            r = QRect(8, 4, W - 16, 32)
             p.setPen(Qt.NoPen); p.setBrush(QColor(255, 255, 255, 238))
-            p.drawRoundedRect(r, 14, 14)
+            p.drawRoundedRect(r, 15, 15)
             p.setPen(QColor("#241f3a"))
             p.drawText(r, Qt.AlignCenter | Qt.TextWordWrap, text)
 
