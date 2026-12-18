@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pixel Cat v2.4: chad in a window, on your Linux desktop.
+"""Pixel Cat v2.5: chad in a window, on your Linux desktop.
 
 Port of Adam's Kotlin files (PixelCat.kt + ChadChatScreen.kt) to PyQt5:
 Material 3 dark chat card (one cat only: desktop sprite + header avatar),
@@ -18,10 +18,10 @@ import shutil, subprocess, sys, time
 import threading
 import urllib.parse
 
-VERSION = "2.4"
+VERSION = "2.5"
 CFG = os.path.expanduser("~/.config/pixelcat.json")
-W, H = 230, 215
-CAT_W = 168
+W, H = 176, 168
+CAT_W = 112  # smaller desktop cat (Adam v2.5)
 IDLE_SLEEP = 90
 STRETCH_EVERY = 45 * 60
 WORK, BREAK = 25 * 60, 5 * 60
@@ -75,6 +75,8 @@ SITE_ALIASES = {
     "whatsapp": "https://web.whatsapp.com",
     "muse": "https://muse.ai", "chatgpt": "https://chatgpt.com",
     "roblox": "https://www.roblox.com", "twitch": "https://www.twitch.tv",
+    "crunchyroll": "https://www.crunchyroll.com",
+    "spacetoon": "https://www.spacetoon.com",
 }
 CATASTROPHIC = [
     r"\brm\s+(-[a-z]*\s+)*-[a-z]*r[a-z]*f[a-z]*\s+(/|/\*|~/?\s*$|\$HOME/?\s*$)",
@@ -258,6 +260,95 @@ def _terminal_argv(runner, cmd=None):
 
 def _is_catastrophic(cmd):
     return any(re.search(p, cmd) for p in CATASTROPHIC)
+
+
+# Pirate-streaming tools: never run/install/open these, whatever the
+# phrasing ("typen in terminal moviebox-tui", "install ani-cli"...).
+PIRATE_STREAMING = [r"movie[\s\-_]?box", r"ani[\s\-_]?cli"]
+PIRATE_REPLY = ("can't do that one adam — moviebox / ani-cli is pirate "
+                "streaming 🐱 legal way: Crunchyroll, YouTube or "
+                "Spacetoon. say 'open crunchyroll' and I open it")
+
+
+def _is_pirate_streaming(text):
+    low = text.lower()
+    return any(re.search(p, low) for p in PIRATE_STREAMING)
+
+
+def _levenshtein(a, b):
+    if abs(len(a) - len(b)) > 2:
+        return 99
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                           prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+TERMINAL_VERBS = ("type", "write", "run", "execute", "enter")
+
+
+def _is_terminal_verb(word):
+    """Exact or typo'd verb: typen/tipe/tyep/writ/excute/rnu all count."""
+    w = word.lower().strip(".,:;!?")
+    if w in TERMINAL_VERBS:
+        return True
+    if len(w) < 3:
+        return False
+    return any(w[0] == v[0] and _levenshtein(w, v) <= 2
+               for v in TERMINAL_VERBS)
+
+
+def _clean_terminal_cmd(cmd):
+    cmd = cmd.strip(" .!?")
+    cmd = re.sub(r"^(the\s+)?command\s+", "", cmd, flags=re.I)
+    if len(cmd) >= 2 and cmd[0] == cmd[-1] and cmd[0] in "'\"`":
+        cmd = cmd[1:-1].strip()
+    return cmd
+
+
+def parse_terminal_command(text):
+    """Terminal command in any word order, typo verbs OK (v2.5).
+
+    "can you typen in terminal ls" / "type ls in terminal" /
+    "write ls -la in the terminal" / "run in terminal neofetch" /
+    "in terminal type ls" / "open terminal and type ls" /
+    "typen ls" -> the command, else None.
+    """
+    s = _raw_cmd(text)
+    # verb + in terminal + cmd
+    m = re.match(r"(\w+)\s+in\s+(?:the\s+)?terminal\s*[:\-]?\s+(.+)$",
+                 s, flags=re.I)
+    if m and _is_terminal_verb(m.group(1)):
+        return _clean_terminal_cmd(m.group(2)) or None
+    # verb + cmd + in terminal
+    m = re.match(r"(\w+)\s+(.+?)\s+in\s+(?:the\s+)?terminal$",
+                 s, flags=re.I)
+    if m and _is_terminal_verb(m.group(1)):
+        return _clean_terminal_cmd(m.group(2)) or None
+    # in terminal + verb + cmd
+    m = re.match(r"in\s+(?:the\s+)?terminal\s+(\w+)\s+(.+)$",
+                 s, flags=re.I)
+    if m and _is_terminal_verb(m.group(1)):
+        return _clean_terminal_cmd(m.group(2)) or None
+    # open terminal and type cmd
+    m = re.match(r"open\s+(?:the\s+)?terminal\s+(?:and\s+)?(\w+)\s+(.+)$",
+                 s, flags=re.I)
+    if m and _is_terminal_verb(m.group(1)):
+        return _clean_terminal_cmd(m.group(2)) or None
+    # bare "typen ls" / "type ls -la" (terminal implied; not write/enter,
+    # so "write a note..." still makes a note)
+    m = re.match(r"(\w+)\s+(.+)$", s, flags=re.I)
+    if m and _is_terminal_verb(m.group(1)) and \
+            m.group(1).lower() not in ("write", "enter", "run",
+                                       "execute") and \
+            not re.match(r"(a\s+|the\s+)?(note|file|folder)\b",
+                         m.group(2), flags=re.I):
+        return _clean_terminal_cmd(m.group(2)) or None
+    return None
 
 
 # ---------------------------------------------------------------- math
@@ -687,12 +778,19 @@ def execute_action(text, runner=None, progress=None):
     if math_reply:
         return math_reply, True, "chat"
 
+    # pirate streaming: refuse before ANY run/install/open path can
+    # reach it (closing/removing it is fine)
+    if _is_pirate_streaming(raw) and not re.match(
+            r"(close|quit|kill|stop|uninstall|remove|delete)\b", t):
+        return PIRATE_REPLY, False, "chat"
+
     # ---- multi-intent queue: "install vlc and then open terminal"
     if " and then " in t and not re.search(r"\b(note|write|saying)\b", t):
         parts = re.split(r"\s+and then\s+", raw, flags=re.I)
         if len(parts) > 1 and all(
                 re.match(r"(can you\s+)?(open|launch|start|close|install|"
                          r"uninstall|update|play|search|download|run|"
+                         r"type|typen|tipe|write|execute|enter|"
                          r"volume|mute|screenshot)", _norm(x))
                 for x in parts):
             replies, all_did = [], True
@@ -700,6 +798,20 @@ def execute_action(text, runner=None, progress=None):
                 r, d, _k = execute_action(part, runner, progress)
                 replies.append(r); all_did = all_did and d
             return "\n".join(replies), all_did, "action"
+
+    # ---- terminal command, typo verbs + any word order (v2.5):
+    # "can you typen in terminal ls", "write ls in the terminal"...
+    term_cmd = parse_terminal_command(raw)
+    if term_cmd:
+        if _is_catastrophic(term_cmd):
+            return ("no adam, that one wipes the disk. "
+                    "I won't run that."), False, "chat"
+        argv = _terminal_argv(runner, term_cmd)
+        if not argv:
+            return "no terminal found adam", False, "chat"
+        runner.popen(argv)
+        return f"done adam — running `{term_cmd}` in terminal", \
+            True, "action"
 
     # ---- context: "open it" = last installed app
     m = re.match(r"(open|launch|start|close|quit)\s+it$", t)
@@ -1140,22 +1252,6 @@ def execute_action(text, runner=None, progress=None):
             return "couldn't read CPU adam", False, "chat"
 
 
-    # explicit shell in a terminal: "type neofetch in terminal"
-    m = re.match(r"(?:type|run|write)\s+(.+?)\s+in\s+(?:the\s+)?terminal$", t)
-    if m:
-        cmd = raw[raw.lower().find(m.group(1)):] if False else m.group(1)
-        # keep original casing from raw when possible
-        idx = raw.lower().find("in terminal")
-        cmd = re.sub(r"^(can you\s+)?(type|run|write)\s+", "",
-                     raw[:idx].strip(), flags=re.I) if idx > 0 else cmd
-        if _is_catastrophic(cmd):
-            return "no adam, that one wipes the disk. I won't run that.", False, "chat"
-        argv = _terminal_argv(runner, cmd)
-        if not argv:
-            return "no terminal found adam", False, "chat"
-        runner.popen(argv)
-        return f"done adam — running `{cmd}` in terminal", True, "action"
-
     # explicit shell: "run neofetch"
     m = re.match(r"(?:run|execute)\s+(?:command\s+)?(.+)$", t)
     if m:
@@ -1357,7 +1453,7 @@ def execute_action(text, runner=None, progress=None):
         return ("I'm chad living in this cat window on your Ubuntu 🐱 "
                 "I do actions here, big thinking in our Muse chat"), True, "chat"
     if re.search(r"\b(how old are you|your age)\b", t):
-        return "born today adam, Pixel Cat v2.4 🐱", True, "chat"
+        return f"born today adam, Pixel Cat v{VERSION} 🐱", True, "chat"
     # unknown: best effort before giving up — app named in the sentence?
     for known in list(APP_CANDIDATES) + list(KNOWN_INSTALLS):
         if re.search(r"\b" + re.escape(known) + r"\b", t) and \
@@ -1378,7 +1474,7 @@ def execute_action(text, runner=None, progress=None):
     # unknown question: be honest, no canned loop
     if raw.strip().endswith("?") or re.match(
             r"(what|why|how|when|where|who|which|can|could|do|does|is|are|will|should)\b", t):
-        return ("I don't know that one yet adam 🐱 ask me in Muse chat "
+        return ("I don't know that one yet adam 🐱 tap the 💙 Muse tab "
                 "and I answer properly. Here I DO things: install apps, "
                 "open/close, files, music, maths — "
                 "say 'what can you do'"), False, "chat"
@@ -1398,12 +1494,13 @@ if __name__ == "__main__" and "--version" in sys.argv:
     sys.exit(0)
 
 # ---------------------------------------------------------------- Qt app
-from PyQt5.QtCore import Qt, QTimer, QRect, QPoint, QRectF, pyqtSignal
+from PyQt5.QtCore import Qt, QTimer, QRect, QPoint, QRectF, QUrl, pyqtSignal
 from PyQt5.QtGui import (QPainter, QColor, QFont, QPixmap, QTransform,
                          QBrush, QRadialGradient, QPen)
 from PyQt5.QtWidgets import (QApplication, QWidget, QMenu, QVBoxLayout,
                              QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                             QFrame, QScrollArea, QSizePolicy)
+                             QFrame, QScrollArea, QSizePolicy,
+                             QStackedWidget)
 try:
     from pynput import keyboard, mouse
 except Exception:
@@ -1550,6 +1647,10 @@ class ChatWindow(QWidget):
                      font-size:18px}}
           QScrollArea{{background:transparent;border:none}}
           QScrollBar:vertical{{width:0px}}
+          QPushButton#tab{{background:{BUBBLE};color:{MUTED};border:none;
+                           border-radius:20px;padding:10px 16px;
+                           font-size:15px;font-weight:bold}}
+          QPushButton#tab:checked{{background:{MINE};color:white}}
         """)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 0); outer.setSpacing(0)
@@ -1572,6 +1673,33 @@ class ChatWindow(QWidget):
         div = QFrame(); div.setObjectName("divider"); div.setFixedHeight(1)
         lay.addWidget(div)
 
+        # Tabs: cat actions | real Muse embedded in this window (v2.5)
+        tabs = QHBoxLayout(); tabs.setSpacing(8)
+        self.tab_cat = QPushButton("🐱 Cat actions")
+        self.tab_muse = QPushButton("💙 Muse")
+        for b in (self.tab_cat, self.tab_muse):
+            b.setObjectName("tab"); b.setCheckable(True)
+            b.setFixedHeight(40); tabs.addWidget(b, 1)
+        self.tab_cat.setChecked(True)
+        self.tab_cat.clicked.connect(lambda: self.show_tab(0))
+        self.tab_muse.clicked.connect(lambda: self.show_tab(1))
+        lay.addLayout(tabs)
+
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack, 1)
+        cat_page = QWidget()
+        cat_page.setStyleSheet("background:transparent")
+        cat_lay = QVBoxLayout(cat_page)
+        cat_lay.setContentsMargins(0, 0, 0, 0); cat_lay.setSpacing(16)
+        self.stack.addWidget(cat_page)
+        self.muse_page = QWidget()
+        self.muse_page.setStyleSheet("background:transparent")
+        self.muse_lay = QVBoxLayout(self.muse_page)
+        self.muse_lay.setContentsMargins(0, 0, 0, 0); self.muse_lay.setSpacing(8)
+        self.stack.addWidget(self.muse_page)
+        self.web = None
+        self.muse_built = False
+
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1584,7 +1712,7 @@ class ChatWindow(QWidget):
         self.messages.addWidget(greet)
         self.messages.addStretch(1)
         self.scroll.setWidget(holder)
-        lay.addWidget(self.scroll, 1)
+        cat_lay.addWidget(self.scroll, 1)
 
         chips = QHBoxLayout(); chips.setSpacing(10)
         for label, answer, fn in (
@@ -1597,7 +1725,7 @@ class ChatWindow(QWidget):
                               self.chip_action(l, a, f))
             chips.addWidget(b)
         chips.addStretch(1)
-        lay.addLayout(chips)
+        cat_lay.addLayout(chips)
 
         pill = QFrame(); pill.setObjectName("pill")
         prow = QHBoxLayout(pill)
@@ -1613,7 +1741,7 @@ class ChatWindow(QWidget):
         send = QPushButton("↑"); send.setObjectName("send")
         send.setFixedSize(46, 46); send.clicked.connect(self.send)
         prow.addWidget(send)
-        lay.addWidget(pill)
+        cat_lay.addWidget(pill)
 
         # ONE cat only: jump/cheer animate the desktop sprite cat
         self.controller.on_jump = lambda: self.cat.set_anim("jump", 1.2)
@@ -1624,6 +1752,84 @@ class ChatWindow(QWidget):
             lambda msg: self.add_bubble(msg, mine=False))
         self.action_done.connect(self._finish_action)
         self.refresh_mood()
+
+    # -- tabs: cat actions | real Muse embedded (v2.5)
+    def show_tab(self, index):
+        self.tab_cat.setChecked(index == 0)
+        self.tab_muse.setChecked(index == 1)
+        if index == 1:
+            self.build_muse()
+            self.resize(480, 720)
+        else:
+            self.resize(400, 564)
+        self.stack.setCurrentIndex(index)
+
+    def build_muse(self):
+        """muse.ai inside this window. Persistent profile, so Adam
+        signs in once himself; no credentials handled by the cat.
+        Fallback (no Qt WebEngine): Helium app window from the cat."""
+        if self.muse_built:
+            return
+        self.muse_built = True
+        try:
+            from PyQt5.QtWebEngineWidgets import (QWebEngineView,
+                                                  QWebEnginePage,
+                                                  QWebEngineProfile,
+                                                  QWebEngineSettings)
+        except Exception:
+            note = QLabel("Muse panel needs Qt WebEngine on this "
+                          "Ubuntu adam, so I open Muse in a Helium "
+                          "app window from here instead 💙")
+            note.setWordWrap(True)
+            note.setStyleSheet("font-size:16px;padding:12px")
+            self.muse_lay.addWidget(note)
+            btn = QPushButton("💙 Open Muse")
+            btn.setObjectName("chip"); btn.setFixedHeight(48)
+            btn.clicked.connect(self.open_muse_fallback)
+            self.muse_lay.addWidget(btn)
+            self.muse_lay.addStretch(1)
+            return
+        base = os.path.expanduser("~/.local/share/pixelcat")
+        profile = QWebEngineProfile("pixelcat-muse", self)
+        profile.setPersistentStoragePath(
+            os.path.join(base, "muse-profile"))
+        profile.setCachePath(os.path.join(base, "muse-cache"))
+        profile.setPersistentCookiesPolicy(
+            QWebEngineProfile.ForcePersistentCookies)
+        profile.setHttpUserAgent(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+        class MusePage(QWebEnginePage):
+            def createWindow(self, _type):
+                return self  # sign-in popups stay inside the panel
+
+        self.web = QWebEngineView()
+        self.web.setPage(MusePage(profile, self.web))
+        settings = self.web.settings()
+        settings.setAttribute(QWebEngineSettings.JavascriptEnabled, True)
+        settings.setAttribute(QWebEngineSettings.LocalStorageEnabled,
+                              True)
+        settings.setAttribute(
+            QWebEngineSettings.FullScreenSupportEnabled, True)
+        self.web.setStyleSheet("border-radius:20px;background:white")
+        self.muse_lay.addWidget(self.web, 1)
+        self.web.load(QUrl("https://muse.ai"))
+
+    def open_muse_fallback(self):
+        profile = os.path.expanduser(
+            "~/.local/share/pixelcat/helium-profile")
+        if shutil.which("helium"):
+            subprocess.Popen(
+                ["helium", "--app=https://muse.ai",
+                 f"--user-data-dir={profile}"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+        elif shutil.which("xdg-open"):
+            subprocess.Popen(["xdg-open", "https://muse.ai"],
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True)
 
     # -- chat behaviour
     def refresh_mood(self):
@@ -1666,6 +1872,13 @@ class ChatWindow(QWidget):
             return
         self.input.clear()
         self.add_bubble(text, mine=True)
+        if _norm(text) in ("open muse", "show muse", "muse",
+                           "real muse", "open real muse",
+                           "open real chad", "talk to real chad",
+                           "talk to muse"):
+            self.controller.cheer()
+            QTimer.singleShot(350, lambda: self.show_tab(1))
+            return
         self.controller.jump()
         self.cat.set_anim("jump", 1.2)
 
@@ -1837,14 +2050,19 @@ class Cat(QWidget):
         else:
             self.set_anim(a, 1.6)
 
-    def open_chat(self):
+    def open_chat(self, muse=False):
         if self.chat is None:
             self.chat = ChatWindow(self)
+        self.chat.show_tab(1 if muse else 0)
         scr = QApplication.primaryScreen().availableGeometry()
-        x = min(self.x() - 120, scr.right() - 410)
-        y = max(scr.top() + 8, self.y() - 580)
+        w = 490 if muse else 410
+        h = 730 if muse else 580
+        x = min(self.x() - 120, scr.right() - w)
+        y = max(scr.top() + 8, self.y() - h)
         self.chat.move(max(scr.left() + 8, x), y)
-        self.chat.show(); self.chat.raise_(); self.chat.input.setFocus()
+        self.chat.show(); self.chat.raise_()
+        if not muse:
+            self.chat.input.setFocus()
 
     def start_pomo(self):
         self.pomo, self.pomo_end = "work", time.time() + WORK
@@ -1989,6 +2207,7 @@ class Cat(QWidget):
                         f"QMenu::item{{padding:8px 16px;border-radius:10px}}"
                         f"QMenu::item:selected{{background:{MINE}}}")
         m.addAction("♥ Chat with chad", self.open_chat)
+        m.addAction("💙 Muse", lambda: self.open_chat(muse=True))
         m.addAction("Feed", self.feed)
         m.addAction("Play", self.play)
         m.addAction("Pet", self.pet)
@@ -2007,6 +2226,8 @@ class Cat(QWidget):
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     cat = Cat(); cat.show()
-    if "--chat" in sys.argv:
+    if "--muse" in sys.argv:
+        cat.open_chat(muse=True)
+    elif "--chat" in sys.argv:
         cat.open_chat()
     sys.exit(app.exec_())

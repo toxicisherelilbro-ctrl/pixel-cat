@@ -1,18 +1,26 @@
-# Pixel Cat v2.4 🖤🐱
+# Pixel Cat v2.5 🖤🐱
 
 Small black pixel cat desktop pet for Linux. The chat window is **chad in a
 window, not the browser**: ask and it does it, no permission popups.
-One cat only, transparent background (no glow circle).
+One cat only (smaller, ~112px), transparent background (no glow circle).
+
+**v2.5:** chat has two tabs — **🐱 Cat actions** and **💙 Muse**:
+real muse.ai embedded inside the cat window (Qt WebEngine,
+persistent profile, sign in once yourself; Helium app-window
+fallback if WebEngine is missing). Typo-tolerant terminal commands
+(`can you typen in terminal ls`, `typen ls`, `write ls in the
+terminal`). Pirate-streaming tools (moviebox / ani-cli) are refused
+with a legal alternative (Crunchyroll / YouTube / Spacetoon).
 
 Material 3 dark chat ported from Adam's Kotlin files
 (`PixelCat.kt` + `ChadChatScreen.kt`, in the GitHub repo).
 
 ## Install (Ubuntu)
-1. Double-click `pixelcat_2.4_amd64.deb` → Install
-   (or in Downloads: `sudo apt install ./pixelcat_2.4_amd64.deb`)
+1. Double-click `pixelcat_2.5_amd64.deb` → Install
+   (or in Downloads: `sudo apt install ./pixelcat_2.5_amd64.deb`)
 2. Open **Pixel Cat** from the app menu.
 
-Backup: extract `pixelcat-2.4.tar.gz`, run `./install.sh` (no password).
+Backup: extract `pixelcat-2.5.tar.gz`, run `./install.sh` (no password).
 
 ## Use
 - Click cat = pet (hearts, purr) · Double-click = chat · Drag = move
