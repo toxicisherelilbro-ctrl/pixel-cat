@@ -1,11 +1,12 @@
 #!/bin/sh
 set -e
 cd "$(dirname "$0")"
-mkdir -p "$HOME/.local/bin" "$HOME/.local/share/pixelcat" \
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/pixelcat/assets" \
          "$HOME/.local/share/applications" \
          "$HOME/.local/share/icons/hicolor/512x512/apps" \
          "$HOME/Desktop"
 cp pixelcat.py "$HOME/.local/share/pixelcat/pixelcat.py"
+cp assets/*.png "$HOME/.local/share/pixelcat/assets/"
 cp pixelcat.png "$HOME/.local/share/icons/hicolor/512x512/apps/pixelcat.png"
 cp pixelcat "$HOME/.local/bin/pixelcat"
 chmod +x "$HOME/.local/bin/pixelcat"

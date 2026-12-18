@@ -1,13 +1,12 @@
 Package: pixelcat
-Version: 1.0
+Version: 2.0
 Section: utils
 Priority: optional
 Architecture: all
 Depends: python3, python3-pyqt5
 Recommends: python3-pynput
 Maintainer: Adam
-Description: Pixel Cat desktop pet for Linux
- A pixel cat that lives on your desktop. Drag it around,
- right-click for color, pattern, Pomodoro timer and stretch
- reminders. It reacts to typing and scrolling, follows your
- cursor with its eyes, and naps when you are idle.
+Description: Pixel Cat v2 desktop pet for Linux
+ Small interactive black pixel cat: typing/walk/stretch/jump sprites,
+ pet/feed/play, Pomodoro, and hybrid chat (local cat helper plus a
+ button opening muse.ai for real chad).

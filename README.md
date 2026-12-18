@@ -1,83 +1,44 @@
-# 🐱 Pixel Cat
+# Pixel Cat 🖤🐱
 
-<p align="center">
-  <img src="assets/pixelcat-icon.svg" width="160" alt="Pixel Cat icon — black pixel cat on black background">
-</p>
+🔒 This is Adam's private repo.
 
-A tiny pixel cat that lives on your Linux desktop. She breathes, watches your
-cursor, taps her paws while you type, and naps when you go idle. 🖤
+![Pixel Cat icon](assets/pixelcat-icon.svg)
 
-<p align="center">
-  <img src="assets/pixelcat-preview.svg" width="480" alt="Pixel Cat moving preview">
-</p>
+![Pixel Cat preview](assets/pixelcat-preview.svg)
 
-## ✨ Features
+A tiny black pixel cat desktop pet for Linux (PyQt5).
 
-- 🐾 **Desktop pet** — transparent, always on top, drag her anywhere with left click
-- ⌨️ **Typing paws** — paws tap while you type, eyes follow your cursor
-- 😴 **Naps** — falls asleep with floating `zzz` after 60 seconds idle
-- 🍅 **Pomodoro timer** — 25 min focus / 5 min break, with a speech bubble
-- 🧘 **Stretch reminders** — every 45 minutes
-- 🎨 **Right-click menu** — pick a color, pattern (solid / tabby / tuxedo / spots),
-  start/stop Pomodoro, stretch now, quit. Your color + pattern are saved.
+## v2 — interactive + hybrid chat
+Adam's sprite poses: typing on keys, walk, stretch, jump, toilet paper.
+Smaller cat, click = pet hearts/purr, double-click = chat, drag = wiggle,
+Feed / Play / Pet, mood hearts, speech bubbles, Pomodoro 25/5, naps idle.
 
-Default look: black cat with mint spots on a black background. 🖤
+**Hybrid chat:** small Material 3 window. Local replies are a *cat helper*
+(offline tips/mood, honest label). **Chat with real chad 💙** opens
+muse.ai in a small app window — sign in yourself, real chad helps.
 
-> 🔒 This is Adam's private repo.
+> Sprite PNGs + .deb/.tar.gz are binary and live in the release package
+> (`pixelcat_2.0_amd64.deb`), not in this text repo.
 
-## 📦 Install on Ubuntu (easy way)
-
-1. Download `pixelcat_1.0_amd64.deb` from the
-   [Releases](../../releases) page (or the `dist/` folder in this repo).
-2. Make sure internet is on — the first install downloads PyQt5.
-3. Double-click the `.deb` and press **Install**, or in a terminal:
-
-   ```bash
-   sudo apt install ./pixelcat_1.0_amd64.deb
-   ```
-
-4. Open **Pixel Cat** from your apps menu. 🐱
-
-To remove it: `sudo apt remove pixelcat`
-
-### No-password install (tar.gz)
-
+## Install (Ubuntu)
 ```bash
-tar -xzf pixelcat-1.0.tar.gz
-cd pixelcat-1.0
-./install.sh
+sudo apt install ./pixelcat_2.0_amd64.deb
 ```
+Then open **Pixel Cat**. Backup: extract tar.gz, run `./install.sh`.
 
-This installs to `~/.local` with app-menu + Desktop icons, no password needed.
-
-## 🐍 Run from source
-
-Requirements: Python 3 + PyQt5. `pynput` is optional — without it the cat
-still runs (drag, menu, Pomodoro), she just won't react to typing/scrolling
-or sleep on idle. X11 works best for the global key/mouse hooks.
-
+## Run from source
 ```bash
 sudo apt install python3-pyqt5 python3-pynput
-python3 pixelcat.py
+python3 pixelcat.py   # sprites expected in ./assets/ (in the .deb)
 ```
+pynput optional: without it, no global typing reaction.
 
-## 🖱️ Controls
-
-| Action | What it does |
+## Controls
+| Action | Result |
 |---|---|
-| Left-click + drag | Move the cat |
-| Right-click | Color, pattern, Pomodoro, stretch, quit |
+| Click cat | Pet, hearts |
+| Double-click | Chat window |
+| Drag | Move, wiggle |
+| Right-click | Chat / Feed / Play / Pet / Pomodoro / Quit |
 
-Settings are saved in `~/.config/pixelcat.json`.
-
-## 📁 Repo layout
-
-- `pixelcat.py` — the whole app, one file
-- `install.sh` — no-password installer (`~/.local`)
-- `packaging/` — `.desktop` entry, Debian control file, launcher
-- `assets/` — icon + moving preview
-- `dist/` — ready-to-install `.deb` / `.tar.gz` (also on Releases)
-
-## 📄 License
-
-MIT — see [LICENSE](LICENSE). Made by Adam. 🐱
+MIT License.
