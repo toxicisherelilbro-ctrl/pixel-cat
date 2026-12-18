@@ -3,7 +3,9 @@
 
 Port of Adam's Kotlin files (PixelCat.kt + ChadChatScreen.kt) to PyQt5:
 Material 3 dark chat card (one cat only: desktop sprite + header avatar),
-Feed/Play/Pet chips, pill "Ask chad" input. No browser button.
+Feed/Play/Pet chips, pill "Ask chad" input. Native local brain:
+context, follow-ups, fuzzy verbs, remembered notes, optional Ollama
+hook if already installed. No browser/webview.
 
 Ask and it does it, no permission popups. Not just examples: install /
 uninstall / update apps, open / close / restart, download files, create
@@ -73,7 +75,7 @@ SITE_ALIASES = {
     "github": "https://github.com", "tiktok": "https://www.tiktok.com",
     "instagram": "https://www.instagram.com",
     "whatsapp": "https://web.whatsapp.com",
-    "muse": "https://muse.ai", "chatgpt": "https://chatgpt.com",
+    "chatgpt": "https://chatgpt.com",
     "roblox": "https://www.roblox.com", "twitch": "https://www.twitch.tv",
     "crunchyroll": "https://www.crunchyroll.com",
     "spacetoon": "https://www.spacetoon.com",
@@ -134,11 +136,42 @@ class Runner:
             return True, ""
 
 
+KNOWN_VERBS = ("open", "close", "launch", "start", "stop", "kill",
+               "quit", "install", "uninstall", "remove", "update",
+               "upgrade", "download", "search", "play", "pause",
+               "type", "write", "run", "execute", "enter", "create",
+               "make", "delete", "rename", "move", "copy", "zip",
+               "unzip", "feed", "pet", "stretch", "screenshot",
+               "lock", "mute", "unmute", "restart", "show", "give")
+
+
+def _fuzzy_verb(word):
+    """Typo'd verb -> real verb: opn/clsoe/instal/paly/typen..."""
+    w = word.lower()
+    if w in KNOWN_VERBS or len(w) < 3:
+        return w
+    best = []
+    for v in KNOWN_VERBS:
+        if w[0] != v[0]:
+            continue
+        if sorted(w) == sorted(v):
+            best.append(v)
+        elif _levenshtein(w, v) <= (1 if len(w) <= 4 else 2):
+            best.append(v)
+    return best[0] if len(best) == 1 else w
+
+
 def _norm(text):
     t = text.strip().lower()
     t = re.sub(r"^(can you|could you|please|pls|plz|hey chad|chad|yo chad)[ ,]+", "", t)
     t = re.sub(r"[ ,]+(please|pls|plz|for me)$", "", t)
-    return t.strip(" .!?")
+    t = t.strip(" .!?")
+    parts = t.split(" ", 1)
+    if parts and parts[0].isalpha():
+        fixed = _fuzzy_verb(parts[0])
+        if fixed != parts[0]:
+            t = fixed + ((" " + parts[1]) if len(parts) > 1 else "")
+    return t
 
 
 def _raw_cmd(text):
@@ -533,6 +566,9 @@ def parse_install(text):
 
 def is_long_action(text):
     t = _norm(text)
+    if text.strip().endswith("?") or re.match(
+            r"(what|why|how|when|where|who|which|explain|tell me)\b", t):
+        return True
     return bool(parse_install(text) or re.match(
         r"(uninstall|remove|update|upgrade|download|git clone|clone|"
         r"pip install|apt install|zip|unzip|extract)\b", t))
@@ -763,7 +799,95 @@ def _home_join(name, where=None):
 
 
 
+# ---------------------------------------------------------------- native brain
+# Local brain in the app (v2.5): context, follow-ups, fuzzy verbs,
+# remembered notes on this machine. Honest label: this is chad's local
+# cat brain, not full Muse memory. Optional Ollama hook: only if
+# ollama AND a model are already installed; never downloads a model.
+BRAIN = {"last_app": None, "last_verb": None, "last_action_text": None,
+         "history": []}
+BRAIN_FILE = os.path.expanduser("~/.config/pixelcat-brain.json")
+
+
+def _brain_notes():
+    try:
+        return json.load(open(BRAIN_FILE)).get("notes", [])
+    except Exception:
+        return []
+
+
+def _brain_remember(note):
+    notes = _brain_notes()
+    notes.append(note)
+    try:
+        os.makedirs(os.path.dirname(BRAIN_FILE), exist_ok=True)
+        json.dump({"notes": notes[-50:]}, open(BRAIN_FILE, "w"))
+    except Exception:
+        pass
+    return notes
+
+
+def _ollama_reply(text, runner):
+    """Optional local LLM, only if already installed with a model.
+    Never pulls/downloads anything."""
+    if not runner.which("ollama"):
+        return None
+    rc, out = runner.capture(["ollama", "list"], timeout=5)
+    if rc != 0 or not out:
+        return None
+    models = [ln.split()[0] for ln in out.splitlines()[1:]
+              if ln.split()]
+    if not models:
+        return None
+    wanted = os.environ.get("PIXELCAT_OLLAMA_MODEL", "")
+    model = wanted if wanted in models else models[0]
+    prompt = ("You are chad, a friendly cat assistant for adam on his "
+              "Linux desktop. Answer short and simple, max 3 sentences. "
+              f"adam asks: {text}")
+    rc, out = runner.run(["ollama", "run", model, prompt], timeout=90)
+    if rc == 0 and out.strip():
+        return out.strip()[:600]
+    return None
+
+
 def execute_action(text, runner=None, progress=None):
+    """Native brain wrapper: follow-ups + context around the actions."""
+    runner = runner or Runner()
+    t = _norm(text)
+    # follow-ups using context
+    if t in ("again", "do it again", "repeat", "same again",
+             "do that again") and BRAIN["last_action_text"]:
+        text = BRAIN["last_action_text"]
+        t = _norm(text)
+    m = re.match(r"(open|close|quit|kill|restart|uninstall|remove|"
+                 r"update|launch|start)\s+it$", t)
+    if m and BRAIN["last_app"]:
+        text = f"{m.group(1)} {BRAIN['last_app']}"
+        t = _norm(text)
+    m = re.match(r"(?:what about|and|same for|now)\s+(.+)$", t)
+    if m and BRAIN["last_verb"] in ("open", "close", "install",
+                                    "launch", "start", "restart"):
+        text = f"{BRAIN['last_verb']} {m.group(1)}"
+        t = _norm(text)
+    reply, did, kind = _execute_action_inner(text, runner, progress)
+    # remember context
+    BRAIN["history"] = (BRAIN["history"] + [(text, reply)])[-10:]
+    first = t.split(" ")[0] if t else ""
+    if first in KNOWN_VERBS:
+        BRAIN["last_verb"] = first
+    m = re.match(r"(?:open|close|launch|start|restart|install|"
+                 r"uninstall|remove|update)\s+(.+)$", t)
+    if m:
+        name = _clean_app_name(
+            re.sub(r"\s+(and|then)\s+.*$", "", m.group(1)))
+        if name and name != "it":
+            BRAIN["last_app"] = name
+    if did and kind == "action":
+        BRAIN["last_action_text"] = text
+    return reply, did, kind
+
+
+def _execute_action_inner(text, runner=None, progress=None):
     """Understand Adam, do it, return (reply, did_something, kind).
 
     kind lets the UI animate: feed/play/pet/pomodoro/stretch/action/chat.
@@ -812,6 +936,127 @@ def execute_action(text, runner=None, progress=None):
         runner.popen(argv)
         return f"done adam — running `{term_cmd}` in terminal", \
             True, "action"
+
+
+    # ---- native brain: smarter phrasing (v2.5)
+    if t in ("open muse", "show muse", "muse", "real muse",
+             "open real chad", "talk to real chad", "talk to muse",
+             "are you muse", "are you chad", "are you real chad"):
+        return ("I'm chad's native cat brain inside this app adam 🐱 "
+                "I understand you, remember notes here, and DO things "
+                "on this Ubuntu. I'm not full Muse memory — big "
+                "thinking still in our Muse chat."), True, "chat"
+    m = re.match(r"(?:remember|note|save)(?: that)?\s+(.+)$", t)
+    if m and not re.search(r"\bnote\b.*\bsaying\b", t) and \
+            not m.group(1).startswith(("http", "file", "the file")):
+        _brain_remember(m.group(1))
+        return f"remembered adam 🧠 {m.group(1)}", True, "chat"
+    if re.search(r"(what did i (tell|ask) you to remember|"
+                 r"what do you remember|my notes|remembered)", t):
+        notes = _brain_notes()
+        if notes:
+            return "you told me adam:\n• " + "\n• ".join(notes[-10:]), \
+                True, "chat"
+        return ("nothing remembered yet adam. say 'remember buy milk' "
+                "and I keep it here"), True, "chat"
+    if re.search(r"\b(i am|i'm|im) bored\b|\bbored\b", t):
+        return ("bored adam? say 'play calm down rema', 'open steam', "
+                "or pet me. I vote pet 🐱"), True, "pet"
+    if re.search(r"homework|school work", t):
+        return ("homework help adam: ask me maths like 'whats 12*7', "
+                "spell a word, or a capital city. Big homework, "
+                "send photo in Muse chat"), True, "chat"
+    if re.search(r"\b(good morning|good night|good evening|bye|"
+                 r"see you|goodbye)\b", t):
+        if "night" in t or "bye" in t or "see you" in t:
+            return "night adam 🖤 sleep well, I guard the desktop", \
+                True, "pet"
+        return "morning adam ☀️ what we doing today?", True, "chat"
+    if re.search(r"who (made|created) you", t):
+        return "you and chad made me adam, Pixel Cat 🖤🐱", True, "pet"
+    m = re.match(r"(?:what is the )?capital(?: city)? of (.+)$", t)
+    if m:
+        caps = {"germany": "Berlin", "france": "Paris",
+                "egypt": "Cairo", "turkey": "Ankara",
+                "england": "London", "uk": "London",
+                "italy": "Rome", "spain": "Madrid",
+                "japan": "Tokyo", "china": "Beijing",
+                "russia": "Moscow", "america": "Washington DC",
+                "usa": "Washington DC", "canada": "Ottawa",
+                "australia": "Canberra", "india": "New Delhi",
+                "brazil": "Brasília", "korea": "Seoul",
+                "south korea": "Seoul", "morocco": "Rabat",
+                "algeria": "Algiers", "tunisia": "Tunis",
+                "iraq": "Baghdad", "syria": "Damascus",
+                "lebanon": "Beirut", "jordan": "Amman",
+                "saudi arabia": "Riyadh", "uae": "Abu Dhabi"}
+        place = m.group(1).strip()
+        if place in caps:
+            return f"capital of {place} is {caps[place]} adam", \
+                True, "chat"
+    m = re.match(r"how do you say (.+?) in (german|arabic|english)$", t)
+    if m:
+        words = {("hello", "german"): "Hallo",
+                 ("hello", "arabic"): "مرحبا (marhaba)",
+                 ("thank you", "german"): "Danke",
+                 ("thank you", "arabic"): "شكرا (shukran)",
+                 ("cat", "german"): "Katze",
+                 ("cat", "arabic"): "قطة (qitta)",
+                 ("yes", "german"): "Ja", ("yes", "arabic"): "نعم (na'am)",
+                 ("no", "german"): "Nein", ("no", "arabic"): "لا (la)",
+                 ("friend", "german"): "Freund",
+                 ("friend", "arabic"): "صديق (sadiq)"}
+        key = (m.group(1).strip(), m.group(2))
+        if key in words:
+            return f"{key[0]} in {key[1]}: {words[key]} adam", \
+                True, "chat"
+    if re.search(r"what day is tomorrow|tomorrow'?s date", t):
+        d = datetime.date.today() + datetime.timedelta(days=1)
+        return "tomorrow is " + d.strftime("%A %d %B %Y") + " adam", \
+            True, "chat"
+    if re.search(r"\b(too loud|make it louder)\b", t):
+        t = "volume down"
+    if re.search(r"\b(too quiet|make it quieter|can't hear|cant hear)\b",
+                 t):
+        t = "volume up"
+    # "i want to watch youtube" / "i need terminal" / "bring up steam"
+    m = re.match(r"(?:i )?(?:want|need|wanna|would like)(?: to)?"
+                 r"(?: watch| open| play| use| see)?\s+(?:the\s+)?(.+)$",
+                 t)
+    if not m:
+        m = re.match(r"(?:bring up|fire up|show me|give me)\s+"
+                     r"(?:the\s+)?(.+)$", t)
+    if m:
+        target = _clean_app_name(m.group(1))
+        if target.startswith("install "):
+            reply, did = install_app(target[8:], True, runner, progress)
+            return reply, did, "action" if did else "chat"
+        if target in ("anime", "a movie", "movie", "movies", "series"):
+            target = "crunchyroll"
+        if target in ("music", "a song", "song"):
+            return _execute_action_inner("play music", runner, progress)
+        if target in APP_CANDIDATES or target in SITE_ALIASES or \
+                target in KNOWN_INSTALLS:
+            if _is_installed(target, runner) or \
+                    target in SITE_ALIASES:
+                reply, did = _open_app(target, runner)
+                return reply, did, "action" if did else "chat"
+            reply, did = install_app(target, True, runner, progress)
+            return reply, did, "action" if did else "chat"
+    m = re.match(r"where is (.+)$", t)
+    if m:
+        target = _clean_app_name(m.group(1))
+        if target in APP_CANDIDATES or target in KNOWN_INSTALLS:
+            here = _is_installed(target, runner)
+            return (f"{target} is installed here adam ✅ say "
+                    f"'open {target}'" if here else
+                    f"{target} is not installed adam. say "
+                    f"'install {target} and launch it'"), True, "chat"
+    # shut / turn off an app = close it (wifi/pc handled elsewhere)
+    m = re.match(r"(?:shut|turn off|switch off)\s+(?:the\s+)?(.+)$", t)
+    if m and not re.search(r"\b(wifi|bluetooth|pc|computer|ubuntu)\b", t):
+        reply, did = _close_app(m.group(1), runner)
+        return reply, did, "action" if did else "chat"
 
     # ---- context: "open it" = last installed app
     m = re.match(r"(open|launch|start|close|quit)\s+it$", t)
@@ -1471,10 +1716,14 @@ def execute_action(text, runner=None, progress=None):
         if out:
             return f"done adam:\n{out[:600]}", True, "action"
         return f"done adam — ran `{raw.strip()}`", True, "action"
+    # optional local LLM (only if already installed, never downloads)
+    ollama_reply = _ollama_reply(raw, runner)
+    if ollama_reply:
+        return ollama_reply, True, "chat"
     # unknown question: be honest, no canned loop
     if raw.strip().endswith("?") or re.match(
             r"(what|why|how|when|where|who|which|can|could|do|does|is|are|will|should)\b", t):
-        return ("I don't know that one yet adam 🐱 tap the 💙 Muse tab "
+        return ("I don't know that one yet adam 🐱 my brain here is local, "
                 "and I answer properly. Here I DO things: install apps, "
                 "open/close, files, music, maths — "
                 "say 'what can you do'"), False, "chat"
@@ -1499,8 +1748,7 @@ from PyQt5.QtGui import (QPainter, QColor, QFont, QPixmap, QTransform,
                          QBrush, QRadialGradient, QPen)
 from PyQt5.QtWidgets import (QApplication, QWidget, QMenu, QVBoxLayout,
                              QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                             QFrame, QScrollArea, QSizePolicy,
-                             QStackedWidget)
+                             QFrame, QScrollArea, QSizePolicy )
 try:
     from pynput import keyboard, mouse
 except Exception:
@@ -1673,32 +1921,6 @@ class ChatWindow(QWidget):
         div = QFrame(); div.setObjectName("divider"); div.setFixedHeight(1)
         lay.addWidget(div)
 
-        # Tabs: cat actions | real Muse embedded in this window (v2.5)
-        tabs = QHBoxLayout(); tabs.setSpacing(8)
-        self.tab_cat = QPushButton("🐱 Cat actions")
-        self.tab_muse = QPushButton("💙 Muse")
-        for b in (self.tab_cat, self.tab_muse):
-            b.setObjectName("tab"); b.setCheckable(True)
-            b.setFixedHeight(40); tabs.addWidget(b, 1)
-        self.tab_cat.setChecked(True)
-        self.tab_cat.clicked.connect(lambda: self.show_tab(0))
-        self.tab_muse.clicked.connect(lambda: self.show_tab(1))
-        lay.addLayout(tabs)
-
-        self.stack = QStackedWidget()
-        lay.addWidget(self.stack, 1)
-        cat_page = QWidget()
-        cat_page.setStyleSheet("background:transparent")
-        cat_lay = QVBoxLayout(cat_page)
-        cat_lay.setContentsMargins(0, 0, 0, 0); cat_lay.setSpacing(16)
-        self.stack.addWidget(cat_page)
-        self.muse_page = QWidget()
-        self.muse_page.setStyleSheet("background:transparent")
-        self.muse_lay = QVBoxLayout(self.muse_page)
-        self.muse_lay.setContentsMargins(0, 0, 0, 0); self.muse_lay.setSpacing(8)
-        self.stack.addWidget(self.muse_page)
-        self.web = None
-        self.muse_built = False
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -1712,7 +1934,7 @@ class ChatWindow(QWidget):
         self.messages.addWidget(greet)
         self.messages.addStretch(1)
         self.scroll.setWidget(holder)
-        cat_lay.addWidget(self.scroll, 1)
+        lay.addWidget(self.scroll, 1)
 
         chips = QHBoxLayout(); chips.setSpacing(10)
         for label, answer, fn in (
@@ -1725,7 +1947,7 @@ class ChatWindow(QWidget):
                               self.chip_action(l, a, f))
             chips.addWidget(b)
         chips.addStretch(1)
-        cat_lay.addLayout(chips)
+        lay.addLayout(chips)
 
         pill = QFrame(); pill.setObjectName("pill")
         prow = QHBoxLayout(pill)
@@ -1741,7 +1963,7 @@ class ChatWindow(QWidget):
         send = QPushButton("↑"); send.setObjectName("send")
         send.setFixedSize(46, 46); send.clicked.connect(self.send)
         prow.addWidget(send)
-        cat_lay.addWidget(pill)
+        lay.addWidget(pill)
 
         # ONE cat only: jump/cheer animate the desktop sprite cat
         self.controller.on_jump = lambda: self.cat.set_anim("jump", 1.2)
@@ -1752,84 +1974,6 @@ class ChatWindow(QWidget):
             lambda msg: self.add_bubble(msg, mine=False))
         self.action_done.connect(self._finish_action)
         self.refresh_mood()
-
-    # -- tabs: cat actions | real Muse embedded (v2.5)
-    def show_tab(self, index):
-        self.tab_cat.setChecked(index == 0)
-        self.tab_muse.setChecked(index == 1)
-        if index == 1:
-            self.build_muse()
-            self.resize(480, 720)
-        else:
-            self.resize(400, 564)
-        self.stack.setCurrentIndex(index)
-
-    def build_muse(self):
-        """muse.ai inside this window. Persistent profile, so Adam
-        signs in once himself; no credentials handled by the cat.
-        Fallback (no Qt WebEngine): Helium app window from the cat."""
-        if self.muse_built:
-            return
-        self.muse_built = True
-        try:
-            from PyQt5.QtWebEngineWidgets import (QWebEngineView,
-                                                  QWebEnginePage,
-                                                  QWebEngineProfile,
-                                                  QWebEngineSettings)
-        except Exception:
-            note = QLabel("Muse panel needs Qt WebEngine on this "
-                          "Ubuntu adam, so I open Muse in a Helium "
-                          "app window from here instead 💙")
-            note.setWordWrap(True)
-            note.setStyleSheet("font-size:16px;padding:12px")
-            self.muse_lay.addWidget(note)
-            btn = QPushButton("💙 Open Muse")
-            btn.setObjectName("chip"); btn.setFixedHeight(48)
-            btn.clicked.connect(self.open_muse_fallback)
-            self.muse_lay.addWidget(btn)
-            self.muse_lay.addStretch(1)
-            return
-        base = os.path.expanduser("~/.local/share/pixelcat")
-        profile = QWebEngineProfile("pixelcat-muse", self)
-        profile.setPersistentStoragePath(
-            os.path.join(base, "muse-profile"))
-        profile.setCachePath(os.path.join(base, "muse-cache"))
-        profile.setPersistentCookiesPolicy(
-            QWebEngineProfile.ForcePersistentCookies)
-        profile.setHttpUserAgent(
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-
-        class MusePage(QWebEnginePage):
-            def createWindow(self, _type):
-                return self  # sign-in popups stay inside the panel
-
-        self.web = QWebEngineView()
-        self.web.setPage(MusePage(profile, self.web))
-        settings = self.web.settings()
-        settings.setAttribute(QWebEngineSettings.JavascriptEnabled, True)
-        settings.setAttribute(QWebEngineSettings.LocalStorageEnabled,
-                              True)
-        settings.setAttribute(
-            QWebEngineSettings.FullScreenSupportEnabled, True)
-        self.web.setStyleSheet("border-radius:20px;background:white")
-        self.muse_lay.addWidget(self.web, 1)
-        self.web.load(QUrl("https://muse.ai"))
-
-    def open_muse_fallback(self):
-        profile = os.path.expanduser(
-            "~/.local/share/pixelcat/helium-profile")
-        if shutil.which("helium"):
-            subprocess.Popen(
-                ["helium", "--app=https://muse.ai",
-                 f"--user-data-dir={profile}"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True)
-        elif shutil.which("xdg-open"):
-            subprocess.Popen(["xdg-open", "https://muse.ai"],
-                             stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL,
-                             start_new_session=True)
 
     # -- chat behaviour
     def refresh_mood(self):
@@ -1872,13 +2016,6 @@ class ChatWindow(QWidget):
             return
         self.input.clear()
         self.add_bubble(text, mine=True)
-        if _norm(text) in ("open muse", "show muse", "muse",
-                           "real muse", "open real muse",
-                           "open real chad", "talk to real chad",
-                           "talk to muse"):
-            self.controller.cheer()
-            QTimer.singleShot(350, lambda: self.show_tab(1))
-            return
         self.controller.jump()
         self.cat.set_anim("jump", 1.2)
 
@@ -2050,19 +2187,14 @@ class Cat(QWidget):
         else:
             self.set_anim(a, 1.6)
 
-    def open_chat(self, muse=False):
+    def open_chat(self):
         if self.chat is None:
             self.chat = ChatWindow(self)
-        self.chat.show_tab(1 if muse else 0)
         scr = QApplication.primaryScreen().availableGeometry()
-        w = 490 if muse else 410
-        h = 730 if muse else 580
-        x = min(self.x() - 120, scr.right() - w)
-        y = max(scr.top() + 8, self.y() - h)
+        x = min(self.x() - 120, scr.right() - 410)
+        y = max(scr.top() + 8, self.y() - 580)
         self.chat.move(max(scr.left() + 8, x), y)
-        self.chat.show(); self.chat.raise_()
-        if not muse:
-            self.chat.input.setFocus()
+        self.chat.show(); self.chat.raise_(); self.chat.input.setFocus()
 
     def start_pomo(self):
         self.pomo, self.pomo_end = "work", time.time() + WORK
@@ -2207,7 +2339,6 @@ class Cat(QWidget):
                         f"QMenu::item{{padding:8px 16px;border-radius:10px}}"
                         f"QMenu::item:selected{{background:{MINE}}}")
         m.addAction("♥ Chat with chad", self.open_chat)
-        m.addAction("💙 Muse", lambda: self.open_chat(muse=True))
         m.addAction("Feed", self.feed)
         m.addAction("Play", self.play)
         m.addAction("Pet", self.pet)
@@ -2224,11 +2355,8 @@ class Cat(QWidget):
 
 
 if __name__ == "__main__":
-    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     cat = Cat(); cat.show()
-    if "--muse" in sys.argv:
-        cat.open_chat(muse=True)
-    elif "--chat" in sys.argv:
+    if "--chat" in sys.argv:
         cat.open_chat()
     sys.exit(app.exec_())

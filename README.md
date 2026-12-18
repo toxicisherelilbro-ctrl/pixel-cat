@@ -4,10 +4,12 @@ Small black pixel cat desktop pet for Linux. The chat window is **chad in a
 window, not the browser**: ask and it does it, no permission popups.
 One cat only (smaller, ~112px), transparent background (no glow circle).
 
-**v2.5:** chat has two tabs — **🐱 Cat actions** and **💙 Muse**:
-real muse.ai embedded inside the cat window (Qt WebEngine,
-persistent profile, sign in once yourself; Helium app-window
-fallback if WebEngine is missing). Typo-tolerant terminal commands
+**v2.5:** native local brain in the app (no browser/webview):
+smarter conversation + action understanding, fuzzy typo verbs,
+context follow-ups ("close it", "what about steam", "do it again"),
+remembered notes on this machine, optional Ollama hook if a model
+is already installed (never downloads one). Honest label: local cat
+brain, not full Muse memory. Typo-tolerant terminal commands
 (`can you typen in terminal ls`, `typen ls`, `write ls in the
 terminal`). Pirate-streaming tools (moviebox / ani-cli) are refused
 with a legal alternative (Crunchyroll / YouTube / Spacetoon).
