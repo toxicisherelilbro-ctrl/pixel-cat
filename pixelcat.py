@@ -163,7 +163,7 @@ def _fuzzy_verb(word):
 
 def _norm(text):
     t = text.strip().lower()
-    t = re.sub(r"^(can you|could you|please|pls|plz|hey chad|chad|yo chad)[ ,]+", "", t)
+    t = re.sub(r"^(can ?you|could ?you|can u|please|pls|plz|hey chad|chad|yo chad)[ ,]+", "", t)
     t = re.sub(r"[ ,]+(please|pls|plz|for me)$", "", t)
     t = t.strip(" .!?")
     parts = t.split(" ", 1)
@@ -177,7 +177,7 @@ def _norm(text):
 def _raw_cmd(text):
     """Strip polite prefix, keep original casing (file paths!)."""
     t = text.strip()
-    t = re.sub(r"^(can you|could you|please|pls|plz|hey chad|chad|yo chad)[ ,]+",
+    t = re.sub(r"^(can ?you|could ?you|can u|please|pls|plz|hey chad|chad|yo chad)[ ,]+",
                "", t, flags=re.I)
     return t.strip(" .!?")
 
@@ -224,6 +224,11 @@ def _open_app(name, runner):
         if exe:
             runner.popen([exe])
             return f"done adam — {name} is open", True
+    # fuzzy app name: termila -> terminal, discrod -> discord
+    for key in list(APP_CANDIDATES) + list(SITE_ALIASES):
+        if name and name[0] == key[0] and \
+                _levenshtein(name, key) <= 2:
+            return _open_app(key, runner)
     apps = _desktop_apps()
     exe = apps.get(name)
     if not exe:  # fuzzy: desktop name contains what he said
