@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Pixel Cat v2.2: chad in a window, on your Linux desktop.
+"""Pixel Cat v2.3: chad in a window, on your Linux desktop.
 
 Port of Adam's Kotlin files (PixelCat.kt + ChadChatScreen.kt) to PyQt5:
 Material 3 dark chat card (one cat only: desktop sprite + header avatar),
 Feed/Play/Pet chips, pill "Ask chad" input. No browser button.
 
-Ask and it does it, no permission popups: "open terminal", "close steam",
-"volume up", "screenshot", "run neofetch", "open youtube.com", ...
+Ask and it does it, no permission popups. Not just examples: install /
+uninstall / update apps, open / close / restart, download files, create
+folders/files/notes, rename/move/copy, search the web, play music,
+wallpaper, brightness, wifi/bluetooth, kill processes, system info,
+clean trash, zip/unzip, git clone, pip/apt install, run commands...
 Only catastrophic disk-wiping commands are refused.
 pynput is optional (global typing/scroll reactions).
 """
 import configparser, datetime, glob, json, math, os, random, re, shlex
 import shutil, subprocess, sys, time
+import threading
+import urllib.parse
 
-VERSION = "2.2"
+VERSION = "2.3"
 CFG = os.path.expanduser("~/.config/pixelcat.json")
 W, H = 230, 215
 CAT_W = 168
@@ -99,6 +104,19 @@ class Runner:
         except Exception as e:
             return 1, str(e)
 
+    def run(self, argv, timeout=900):
+        """Run a long command (install/download), return (rc, output tail)."""
+        env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True,
+                               timeout=timeout, env=env)
+            out = ((r.stdout or "") + (r.stderr or "")).strip()
+            return r.returncode, out[-1500:]
+        except subprocess.TimeoutExpired:
+            return 124, "timed out"
+        except Exception as e:
+            return 1, str(e)
+
     def run_shell(self, cmd):
         """Run, wait briefly, return (still_running, output)."""
         try:
@@ -118,6 +136,14 @@ def _norm(text):
     t = text.strip().lower()
     t = re.sub(r"^(can you|could you|please|pls|plz|hey chad|chad|yo chad)[ ,]+", "", t)
     t = re.sub(r"[ ,]+(please|pls|plz|for me)$", "", t)
+    return t.strip(" .!?")
+
+
+def _raw_cmd(text):
+    """Strip polite prefix, keep original casing (file paths!)."""
+    t = text.strip()
+    t = re.sub(r"^(can you|could you|please|pls|plz|hey chad|chad|yo chad)[ ,]+",
+               "", t, flags=re.I)
     return t.strip(" .!?")
 
 
@@ -294,7 +320,357 @@ def try_math(text):
     return f"{pretty} = {_fmt_num(val)} adam"
 
 
-def execute_action(text, runner=None):
+# ---------------------------------------------------------------- install
+INSTALL_STATE = os.path.expanduser("~/.config/pixelcat-install.json")
+_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.\-]*$")
+
+# name -> how to install / check / launch it
+KNOWN_INSTALLS = {
+    "discord": {"apt": "discord",
+                "deb_url": "https://discord.com/api/download?platform=linux&format=deb",
+                "deb_file": "discord.deb", "check": ["discord"],
+                "launch": [["discord", "--disable-gpu"], ["discord"]]},
+    "telegram": {"apt": "telegram-desktop",
+                 "flatpak": "org.telegram.desktop",
+                 "check": ["telegram-desktop", "telegram"],
+                 "launch": [["telegram-desktop"], ["telegram"]]},
+    "vlc": {"apt": "vlc", "check": ["vlc"], "launch": [["vlc"]]},
+    "steam": {"apt": "steam-installer", "check": ["steam"],
+              "launch": [["steam", "-cef-disable-gpu"], ["steam"]]},
+    "obs": {"apt": "obs-studio", "check": ["obs"], "launch": [["obs"]]},
+    "obs studio": {"apt": "obs-studio", "check": ["obs"],
+                   "launch": [["obs"]]},
+    "gimp": {"apt": "gimp", "check": ["gimp"], "launch": [["gimp"]]},
+    "blender": {"apt": "blender", "check": ["blender"],
+                "launch": [["blender"]]},
+    "spotify": {"flatpak": "com.spotify.Client", "check": ["spotify"],
+                "launch": [["spotify"],
+                           ["flatpak", "run", "com.spotify.Client"]]},
+    "chrome": {"apt": "google-chrome-stable",
+               "deb_url": "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb",
+               "deb_file": "google-chrome.deb",
+               "check": ["google-chrome", "google-chrome-stable"],
+               "launch": [["google-chrome"], ["google-chrome-stable"]]},
+    "google chrome": {"apt": "google-chrome-stable",
+                      "deb_url": "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb",
+                      "deb_file": "google-chrome.deb",
+                      "check": ["google-chrome", "google-chrome-stable"],
+                      "launch": [["google-chrome"]]},
+    "helium": {"apt": "helium-bin", "check": ["helium"],
+               "launch": [["helium"]]},
+    "firefox": {"apt": "firefox", "check": ["firefox"],
+                "launch": [["firefox"]]},
+    "code": {"apt": "code", "check": ["code"], "launch": [["code"]]},
+    "vscode": {"apt": "code", "check": ["code"], "launch": [["code"]]},
+    "visual studio code": {"apt": "code", "check": ["code"],
+                           "launch": [["code"]]},
+    "mpv": {"apt": "mpv", "check": ["mpv"], "launch": [["mpv"]]},
+    "neofetch": {"apt": "neofetch", "check": ["neofetch"],
+                 "launch": None},
+    "htop": {"apt": "htop", "check": ["htop"], "launch": None},
+    "git": {"apt": "git", "check": ["git"], "launch": None},
+    "obsidian": {"flatpak": "md.obsidian.Obsidian", "check": ["obsidian"],
+                 "launch": [["obsidian"],
+                            ["flatpak", "run", "md.obsidian.Obsidian"]]},
+    "whatsapp": {"flatpak": None, "check": [], "launch": None,
+                 "site": "https://web.whatsapp.com"},
+    "minecraft": {"apt": "prismlauncher", "check": ["prismlauncher"],
+                  "launch": [["prismlauncher"]]},
+    "prismlauncher": {"apt": "prismlauncher", "check": ["prismlauncher"],
+                      "launch": [["prismlauncher"]]},
+    "lutris": {"apt": "lutris", "check": ["lutris"],
+               "launch": [["lutris"]]},
+    "heroic": {"flatpak": "com.heroicgameslauncher.hgl",
+               "check": ["heroic"],
+               "launch": [["heroic"],
+                          ["flatpak", "run",
+                           "com.heroicgameslauncher.hgl"]]},
+    "audacity": {"apt": "audacity", "check": ["audacity"],
+                 "launch": [["audacity"]]},
+    "kdenlive": {"apt": "kdenlive", "check": ["kdenlive"],
+                 "launch": [["kdenlive"]]},
+    "libreoffice": {"apt": "libreoffice", "check": ["libreoffice"],
+                    "launch": [["libreoffice"]]},
+    "localsend": {"flatpak": "org.localsend.localsend_app",
+                  "check": ["localsend"],
+                  "launch": [["localsend"],
+                             ["flatpak", "run",
+                              "org.localsend.localsend_app"]]},
+}
+
+
+def _save_install_state(app, state, detail=""):
+    try:
+        os.makedirs(os.path.dirname(INSTALL_STATE), exist_ok=True)
+        json.dump({"app": app, "state": state, "detail": detail,
+                   "time": datetime.datetime.now().isoformat()},
+                  open(INSTALL_STATE, "w"))
+    except Exception:
+        pass
+
+
+def _load_install_state():
+    try:
+        return json.load(open(INSTALL_STATE))
+    except Exception:
+        return None
+
+
+def _clean_app_name(name):
+    name = re.sub(r"^the\s+", "", name.strip().lower().strip(" .!?"))
+    name = re.sub(r"\s+(app|application|please|pls|for me)$", "", name)
+    return name.strip()
+
+
+def parse_install(text):
+    """'can you install discord and launch it' -> ('discord', True)."""
+    t = _norm(text)
+    launch = bool(re.search(
+        r"\b(and|then|,)?\s*(launch|open|start|run)\s+(it|the app)?\s*$", t))
+    t2 = re.sub(r"\s+(and|then)\s+(launch|open|start|run)\s+(it|the app)?$",
+                "", t)
+    m = re.match(r"(?:install|download and install|get|setup|set up)\s+"
+                 r"(.+)$", t2)
+    if not m:
+        return None
+    name = _clean_app_name(m.group(1))
+    name = re.sub(r"\s+(and|then)\s+(launch|open|start|run).*$", "", name)
+    if not name or name in ("it", "this", "that"):
+        return None
+    return name, launch
+
+
+def is_long_action(text):
+    t = _norm(text)
+    return bool(parse_install(text) or re.match(
+        r"(uninstall|remove|update|upgrade|download|git clone|clone|"
+        r"pip install|apt install|zip|unzip|extract)\b", t))
+
+
+def _is_installed(name, runner):
+    info = KNOWN_INSTALLS.get(name, {})
+    for exe in info.get("check", []):
+        if runner.which(exe):
+            return True
+    slug = name.replace(" ", "-")
+    if runner.which(slug) or runner.which(name):
+        return True
+    if info.get("flatpak") and runner.which("flatpak"):
+        rc, out = runner.capture(
+            ["flatpak", "list", "--app", "--columns=application"])
+        if rc == 0 and info["flatpak"] in out:
+            return True
+    apps = _desktop_apps()
+    return name in apps
+
+
+def _launch_installed(name, runner):
+    info = KNOWN_INSTALLS.get(name, {})
+    if info.get("site"):
+        return _open_url(info["site"], runner, name)
+    for argv in info.get("launch") or []:
+        if runner.which(argv[0]):
+            runner.popen(argv)
+            return f"{name} is open", True
+    return _open_app(name, runner)
+
+
+def _apt_install(pkg, runner, progress=None):
+    if not _PKG_RE.match(pkg):
+        return False, "bad package name"
+    argv = ["sudo", "-n", "apt-get", "install", "-y", pkg]
+    rc, out = runner.run(argv)
+    if rc != 0 and re.search(r"Unable to locate|no installation candidate|"
+                             r"not found", out, re.I):
+        if progress:
+            progress("updating app list first adam…")
+        runner.run(["sudo", "-n", "apt-get", "update"])
+        rc, out = runner.run(argv)
+    return rc == 0, out
+
+
+def _flatpak_install(app_id, runner):
+    if not re.match(r"^[A-Za-z0-9_.\-]+$", app_id):
+        return False, "bad flatpak id"
+    if not runner.which("flatpak"):
+        ok, out = _apt_install("flatpak", runner)
+        if not ok:
+            return False, out
+    runner.run(["flatpak", "remote-add", "--if-not-exists", "flathub",
+                "https://dl.flathub.org/repo/flathub.flatpakrepo"])
+    rc, out = runner.run(["flatpak", "install", "-y", "flathub", app_id])
+    return rc == 0, out
+
+
+def _deb_install(url, filename, runner, progress=None):
+    path = os.path.join("/tmp", filename)
+    if progress:
+        progress("downloading it adam…")
+    if runner.which("curl"):
+        rc, out = runner.run(["curl", "-L", "--fail", "-o", path, url],
+                             timeout=600)
+    elif runner.which("wget"):
+        rc, out = runner.run(["wget", "-O", path, url], timeout=600)
+    else:
+        return False, "no curl/wget to download with"
+    if rc != 0:
+        return False, out
+    if progress:
+        progress("installing it adam…")
+    rc, out = runner.run(["sudo", "-n", "apt-get", "install", "-y", path])
+    return rc == 0, out
+
+
+def install_app(name, launch, runner, progress=None):
+    """Install <name> (known recipe, apt, then flatpak), launch if asked.
+    No permission popups. Returns (reply, did)."""
+    name = _clean_app_name(name)
+    info = KNOWN_INSTALLS.get(name, {})
+    if _is_installed(name, runner):
+        _save_install_state(name, "already", "already installed")
+        if launch:
+            msg, did = _launch_installed(name, runner)
+            return (f"{name} was already installed adam — {msg}", did)
+        return f"{name} is already installed adam ✅", True
+
+    _save_install_state(name, "installing")
+    if progress:
+        progress(f"installing {name} adam… wait a bit 🐱")
+    ok, out = False, ""
+    if info.get("deb_url"):
+        ok, out = _deb_install(info["deb_url"], info["deb_file"], runner,
+                               progress)
+    if not ok and info.get("apt"):
+        if progress and info.get("deb_url"):
+            progress("that download didn't work, trying apt adam…")
+        ok, out = _apt_install(info["apt"], runner, progress)
+    if not ok and info.get("flatpak"):
+        if progress:
+            progress(f"trying flatpak for {name} adam…")
+        ok, out = _flatpak_install(info["flatpak"], runner)
+    if not ok and not info:
+        slug = name.replace(" ", "-")
+        if _PKG_RE.match(slug):
+            ok, out = _apt_install(slug, runner, progress)
+        if not ok and runner.which("flatpak"):
+            rc, sout = runner.capture(
+                ["flatpak", "search", "--columns=application", name],
+                timeout=30)
+            cand = None
+            for tok in re.split(r"\s+", sout or ""):
+                if re.match(r"^[A-Za-z][\w\-]*(\.[\w\-]+){2,}$", tok):
+                    cand = tok
+                    break
+            if cand:
+                if progress:
+                    progress(f"found {cand} on flatpak, installing adam…")
+                ok, out = _flatpak_install(cand, runner)
+    if not ok:
+        _save_install_state(name, "failed", (out or "")[-300:])
+        tail = (out or "").strip().splitlines()
+        why = tail[-1][:160] if tail else "unknown error"
+        return (f"couldn't install {name} adam 😭 {why}\n"
+                f"ask me in Muse chat and I fix it with you"), False
+    _save_install_state(name, "done", "installed")
+    if launch:
+        if progress:
+            progress(f"done installing, launching {name} adam…")
+        msg, did = _launch_installed(name, runner)
+        if did:
+            return f"done adam ✅ installed {name} and {msg}", True
+        return f"done adam ✅ installed {name} (launch: {msg})", True
+    return f"done adam ✅ {name} installed", True
+
+
+def uninstall_app(name, runner, progress=None, purge=False):
+    name = _clean_app_name(name)
+    info = KNOWN_INSTALLS.get(name, {})
+    if progress:
+        progress(f"removing {name} adam…")
+    _close_app(name, runner)
+    ok, out = False, ""
+    if info.get("flatpak") and runner.which("flatpak"):
+        rc, out = runner.run(["flatpak", "uninstall", "-y",
+                              info["flatpak"]])
+        ok = rc == 0
+    pkg = info.get("apt") or name.replace(" ", "-")
+    if not ok and _PKG_RE.match(pkg):
+        verb = "purge" if purge else "remove"
+        rc, out = runner.run(["sudo", "-n", "apt-get", verb, "-y", pkg])
+        ok = rc == 0
+    if ok:
+        _save_install_state(name, "removed")
+        return f"done adam ✅ {name} removed", True
+    tail = (out or "").strip().splitlines()
+    why = tail[-1][:160] if tail else ""
+    return f"couldn't remove {name} adam 😭 {why}", False
+
+
+def update_app(name, runner, progress=None):
+    name = _clean_app_name(name)
+    if name in ("apps", "everything", "system", "ubuntu", "all",
+                "all apps", "my apps"):
+        if progress:
+            progress("updating everything adam… this takes a while 🐱")
+        rc, out = runner.run(["sudo", "-n", "apt-get", "update"])
+        if rc == 0:
+            rc, out = runner.run(
+                ["sudo", "-n", "apt-get", "upgrade", "-y"], timeout=1800)
+        if runner.which("flatpak"):
+            runner.run(["flatpak", "update", "-y"], timeout=1800)
+        if rc == 0:
+            return "done adam ✅ everything updated", True
+        return "update hit a problem adam 😭 ask me in Muse chat", False
+    info = KNOWN_INSTALLS.get(name, {})
+    if progress:
+        progress(f"updating {name} adam…")
+    if info.get("deb_url"):  # discord/chrome: newest .deb = update
+        ok, out = _deb_install(info["deb_url"], info["deb_file"], runner,
+                               progress)
+        return ((f"done adam ✅ {name} updated", True) if ok else
+                (f"couldn't update {name} adam 😭", False))
+    if info.get("flatpak") and runner.which("flatpak"):
+        rc, out = runner.run(["flatpak", "update", "-y", info["flatpak"]])
+        if rc == 0:
+            return f"done adam ✅ {name} updated", True
+    pkg = info.get("apt") or name.replace(" ", "-")
+    if _PKG_RE.match(pkg):
+        rc, out = runner.run(["sudo", "-n", "apt-get", "install", "-y",
+                              "--only-upgrade", pkg])
+        if rc == 0:
+            return f"done adam ✅ {name} updated", True
+    return f"couldn't update {name} adam 😭", False
+
+
+# ---------------------------------------------------------------- files etc
+def _expand_path(p):
+    p = p.strip().strip("'\"")
+    low = p.lower()
+    for word, folder in (("downloads", "~/Downloads"),
+                         ("desktop", "~/Desktop"),
+                         ("documents", "~/Documents"),
+                         ("pictures", "~/Pictures"),
+                         ("music", "~/Music"), ("home", "~")):
+        if low == word:
+            return os.path.expanduser(folder)
+        if low.startswith(word + "/"):
+            return os.path.expanduser(folder + p[len(word):])
+    return os.path.expanduser(p)
+
+
+def _home_join(name, where=None):
+    if where:
+        base = _expand_path(where)
+    elif "/" in name or name.startswith("~"):
+        return _expand_path(name)
+    else:
+        base = os.path.expanduser("~")
+    return os.path.join(base, os.path.basename(name)) \
+        if not os.path.isabs(name) else name
+
+
+
+def execute_action(text, runner=None, progress=None):
     """Understand Adam, do it, return (reply, did_something, kind).
 
     kind lets the UI animate: feed/play/pet/pomodoro/stretch/action/chat.
@@ -308,6 +684,433 @@ def execute_action(text, runner=None):
     math_reply = try_math(raw)
     if math_reply:
         return math_reply, True, "chat"
+
+    # ---- did you install it? (remember last install)
+    if re.search(r"\b(did you install|is it installed|did it install|"
+                 r"is .* installed|installed it)\b", t):
+        st = _load_install_state()
+        if st and st.get("app"):
+            app, state = st["app"], st.get("state")
+            if state == "installing":
+                return (f"still installing {app} adam, wait a bit 🐱",
+                        True, "chat")
+            if state in ("done", "already"):
+                here = _is_installed(app, runner)
+                return (f"yes adam ✅ {app} is installed"
+                        + (" and ready" if here else ""), True, "chat")
+            if state == "failed":
+                return (f"no adam, {app} install failed 😭 "
+                        f"{st.get('detail','')[-120:]}"), False, "chat"
+            if state == "removed":
+                return f"{app} was removed adam", True, "chat"
+        return ("I didn't install anything yet adam. "
+                "say 'install discord and launch it'"), True, "chat"
+
+    # ---- pip / apt explicit
+    m = re.match(r"(?:pip3?|python3? -m pip)\s+install\s+([\w.\-\[\],=<>!~ ]+)$", t)
+    if m:
+        pkgs = [p for p in m.group(1).split()
+                if re.match(r"^[A-Za-z0-9_.\-\[\]=<>!~,]+$", p)]
+        if not pkgs:
+            return "which python package adam?", False, "chat"
+        if progress:
+            progress(f"installing {' '.join(pkgs)} with pip adam…")
+        if runner.which("pipx") and len(pkgs) == 1:
+            rc, out = runner.run(["pipx", "install", pkgs[0]])
+            if rc == 0:
+                return f"done adam ✅ pip installed {pkgs[0]}", True, "action"
+        rc, out = runner.run(["python3", "-m", "pip", "install", "--user",
+                              "--break-system-packages"] + pkgs)
+        if rc == 0:
+            return (f"done adam ✅ pip installed {' '.join(pkgs)}",
+                    True, "action")
+        return f"pip install failed adam 😭 {(out or '')[-160:]}", False, "chat"
+    m = re.match(r"(?:sudo\s+)?apt(?:-get)?\s+install\s+(?:-y\s+)?(.+)$", t)
+    if m:
+        reply, did = install_app(m.group(1), False, runner, progress)
+        return reply, did, "action" if did else "chat"
+
+    # ---- install <app> [and launch it]  (the big one)
+    parsed = parse_install(raw)
+    if parsed:
+        reply, did = install_app(parsed[0], parsed[1], runner, progress)
+        return reply, did, "action" if did else "chat"
+
+    # ---- uninstall / remove <app>
+    m = re.match(r"(?:uninstall|remove|delete)\s+(.+?)(?:\s+app)?$", t)
+    if m and not re.search(r"\b(file|folder|note|trash)\b", t):
+        reply, did = uninstall_app(
+            m.group(1), runner, progress, purge=("purge" in t))
+        return reply, did, "action" if did else "chat"
+
+    # ---- update <app> / update everything
+    m = re.match(r"(?:update|upgrade)\s+(.+)$", t)
+    if m:
+        reply, did = update_app(m.group(1), runner, progress)
+        return reply, did, "action" if did else "chat"
+    if t in ("update", "upgrade"):
+        reply, did = update_app("everything", runner, progress)
+        return reply, did, "action" if did else "chat"
+
+    # ---- download <url> [to Downloads]
+    m = re.search(r"(https?://\S+)", raw)
+    if m and re.search(r"\b(download|get|save|fetch)\b", t):
+        url = m.group(1).rstrip(").,")
+        dest_dir = os.path.expanduser("~/Downloads")
+        dm = re.search(r"\bto\s+(\S+)\s*$", t)
+        if dm and "http" not in dm.group(1):
+            dest_dir = _expand_path(dm.group(1))
+        os.makedirs(dest_dir, exist_ok=True)
+        fname = os.path.basename(urllib.parse.urlparse(url).path) \
+            or "download"
+        dest = os.path.join(dest_dir, fname)
+        if progress:
+            progress(f"downloading {fname} adam…")
+        if runner.which("curl"):
+            rc, out = runner.run(["curl", "-L", "--fail", "-o", dest, url],
+                                 timeout=900)
+        elif runner.which("wget"):
+            rc, out = runner.run(["wget", "-O", dest, url], timeout=900)
+        else:
+            return "no curl/wget adam", False, "chat"
+        if rc == 0:
+            return (f"done adam ✅ downloaded to "
+                    f"{dest.replace(os.path.expanduser('~'), '~')}"), \
+                True, "action"
+        return f"download failed adam 😭 {(out or '')[-140:]}", False, "chat"
+
+    # ---- git clone
+    m = re.match(r"(?:git\s+)?clone\s+(\S+)(?:\s+(?:to|in)\s+(\S+))?$", t)
+    if m:
+        repo = m.group(1)
+        if re.match(r"^[\w.\-]+/[\w.\-]+$", repo):
+            repo = f"https://github.com/{repo}.git"
+        if not re.match(r"^(https?://|git@)[\w.\-/:@~]+$", repo):
+            return "that repo link looks wrong adam", False, "chat"
+        dest = _expand_path(m.group(2)) if m.group(2) else \
+            os.path.join(os.path.expanduser("~"),
+                         re.sub(r"\.git$", "", os.path.basename(repo)))
+        if progress:
+            progress(f"cloning {os.path.basename(dest)} adam…")
+        rc, out = runner.run(["git", "clone", repo, dest], timeout=900)
+        if rc == 0:
+            return f"done adam ✅ cloned to {dest}", True, "action"
+        return f"clone failed adam 😭 {(out or '')[-160:]}", False, "chat"
+
+    # ---- create folder / file / note, write text
+    m = re.match(r"(?:create|make|new)\s+(?:a\s+)?folder\s+(.+?)"
+                 r"(?:\s+(?:in|on)\s+(downloads|desktop|documents|"
+                 r"pictures|home))?$", t)
+    if m:
+        path = _home_join(m.group(1).strip(), m.group(2))
+        try:
+            os.makedirs(path, exist_ok=True)
+            return f"done adam ✅ folder {path}", True, "action"
+        except Exception as e:
+            return f"couldn't make folder adam 😭 {e}", False, "chat"
+    m = re.match(r"(?:create|make|write|new)\s+(?:a\s+)?note\s+"
+                 r"(?:called\s+|named\s+)?(.+?)(?:\s+(?:saying|with text|"
+                 r"that says|:)\s+(.+))?$", raw, re.I)
+    if m and "note" in t:
+        name = m.group(1).strip()
+        if not name.lower().endswith(".txt"):
+            name += ".txt"
+        path = _home_join(name, "documents") \
+            if "/" not in name else _expand_path(name)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write((m.group(2) or "") + "\n")
+            return f"done adam ✅ note saved: {path}", True, "action"
+        except Exception as e:
+            return f"couldn't save note adam 😭 {e}", False, "chat"
+    m = re.match(r"(?:create|make|new)\s+(?:a\s+)?file\s+(.+?)"
+                 r"(?:\s+(?:in|on)\s+(downloads|desktop|documents|home))?$",
+                 t)
+    if m:
+        path = _home_join(m.group(1).strip(), m.group(2))
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            open(path, "a").close()
+            return f"done adam ✅ file {path}", True, "action"
+        except Exception as e:
+            return f"couldn't make file adam 😭 {e}", False, "chat"
+    m = re.match(r"write\s+(.+?)\s+(?:in|to|into)\s+(\S+)$", raw, re.I)
+    if m:
+        path = _expand_path(m.group(2))
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            with open(path, "a") as f:
+                f.write(m.group(1) + "\n")
+            return f"done adam ✅ wrote it in {path}", True, "action"
+        except Exception as e:
+            return f"couldn't write adam 😭 {e}", False, "chat"
+
+    # ---- rename / move / copy (explicit paths)
+    m = re.match(r"rename\s+(.+?)\s+to\s+(.+)$", _raw_cmd(raw), re.I)
+    if m:
+        src = _expand_path(m.group(1))
+        dst = m.group(2).strip()
+        dst = os.path.join(os.path.dirname(src), dst) \
+            if "/" not in dst and not dst.startswith("~") \
+            else _expand_path(dst)
+        try:
+            os.rename(src, dst)
+            return f"done adam ✅ renamed to {dst}", True, "action"
+        except Exception as e:
+            return f"rename failed adam 😭 {e}", False, "chat"
+    m = re.match(r"(move|copy)\s+(.+?)\s+to\s+(.+)$", _raw_cmd(raw), re.I)
+    if m:
+        src, dst = _expand_path(m.group(2)), _expand_path(m.group(3))
+        if os.path.isdir(dst):
+            dst = os.path.join(dst, os.path.basename(src))
+        try:
+            os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+            if m.group(1).lower() == "move":
+                shutil.move(src, dst)
+            elif os.path.isdir(src):
+                shutil.copytree(src, dst)
+            else:
+                shutil.copy2(src, dst)
+            return f"done adam ✅ {m.group(1).lower()}d to {dst}", True, "action"
+        except Exception as e:
+            return f"{m.group(1).lower()} failed adam 😭 {e}", False, "chat"
+    m = re.match(r"(?:delete|trash)\s+(?:file\s+|folder\s+)?(\S+)$",
+                 _raw_cmd(raw), re.I)
+    if m and ("/" in m.group(1) or "." in m.group(1)):
+        path = _expand_path(m.group(1))
+        if runner.which("gio"):
+            rc, out = runner.capture(["gio", "trash", path])
+            if rc == 0:
+                return f"done adam ✅ {path} in trash", True, "action"
+        try:
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+            return f"done adam ✅ deleted {path}", True, "action"
+        except Exception as e:
+            return f"delete failed adam 😭 {e}", False, "chat"
+
+    # ---- zip / unzip
+    m = re.match(r"zip\s+(.+)$", _raw_cmd(raw), re.I)
+    if m:
+        src = _expand_path(m.group(1))
+        dest = src.rstrip("/") + ".zip"
+        if progress:
+            progress("zipping adam…")
+        if runner.which("zip"):
+            rc, out = runner.run(
+                ["zip", "-r", dest, os.path.basename(src.rstrip("/"))],
+                timeout=600) if False else (1, "")
+            # run from parent dir so paths inside zip are clean
+            try:
+                r = subprocess.run(
+                    ["zip", "-r", dest, os.path.basename(src.rstrip("/"))],
+                    cwd=os.path.dirname(src.rstrip("/")) or "/",
+                    capture_output=True, text=True, timeout=600)
+                rc, out = r.returncode, (r.stdout or r.stderr or "")
+            except Exception as e:
+                rc, out = 1, str(e)
+        else:
+            try:
+                shutil.make_archive(src.rstrip("/"), "zip",
+                                    os.path.dirname(src.rstrip("/")) or "/",
+                                    os.path.basename(src.rstrip("/")))
+                rc, out = 0, ""
+            except Exception as e:
+                rc, out = 1, str(e)
+        if rc == 0:
+            return f"done adam ✅ {dest}", True, "action"
+        return f"zip failed adam 😭 {(out or '')[-140:]}", False, "chat"
+    m = re.match(r"(?:unzip|extract)\s+(\S+)(?:\s+(?:to|in)\s+(\S+))?$",
+                 _raw_cmd(raw), re.I)
+    if m:
+        src = _expand_path(m.group(1))
+        dest = _expand_path(m.group(2)) if m.group(2) else \
+            os.path.splitext(src)[0]
+        if progress:
+            progress("unzipping adam…")
+        try:
+            shutil.unpack_archive(src, dest)
+            return f"done adam ✅ extracted to {dest}", True, "action"
+        except Exception as e:
+            return f"unzip failed adam 😭 {e}", False, "chat"
+
+    # ---- clean trash
+    if re.search(r"\b(empty|clean|clear)\b.*\btrash\b|\btrash\b.*\b(empty|clean)\b", t):
+        if runner.which("gio"):
+            rc, out = runner.capture(["gio", "trash", "--empty"],
+                                     timeout=30)
+            if rc == 0:
+                return "done adam ✅ trash empty", True, "action"
+        trash = os.path.expanduser("~/.local/share/Trash")
+        try:
+            for sub in ("files", "info"):
+                d = os.path.join(trash, sub)
+                if os.path.isdir(d):
+                    for n in os.listdir(d):
+                        p = os.path.join(d, n)
+                        shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+            return "done adam ✅ trash empty", True, "action"
+        except Exception as e:
+            return f"trash clean failed adam 😭 {e}", False, "chat"
+
+    # ---- restart / kill
+    m = re.match(r"restart\s+(.+)$", t)
+    if m and not re.search(r"\b(pc|computer|ubuntu|system)\b", t):
+        name = _clean_app_name(m.group(1))
+        _close_app(name, runner)
+        time.sleep(0.6)
+        reply, did = _open_app(name, runner)
+        return (f"done adam ✅ restarted {name}" if did else reply), \
+            did, "action" if did else "chat"
+    m = re.match(r"kill\s+(?:process\s+)?(.+)$", t)
+    if m:
+        name = _clean_app_name(m.group(1))
+        if name in ("pixel cat", "yourself", "cat", "sshd", "systemd",
+                    "init"):
+            return "no adam, not that one 🐱", False, "chat"
+        reply, did = _close_app(name, runner)
+        return reply, did, "action" if did else "chat"
+
+    # ---- wifi / bluetooth / brightness / wallpaper
+    m = re.search(r"\b(wifi|wi-fi|bluetooth)\b.*\b(on|off)\b|"
+                  r"\b(turn|switch)\s+(on|off)\s+(wifi|wi-fi|bluetooth)\b", t)
+    if m:
+        what = m.group(1) or m.group(5)
+        on = (m.group(2) or m.group(4)) == "on"
+        if "wifi" in what or "wi-fi" in what:
+            if runner.which("nmcli"):
+                rc, out = runner.capture(
+                    ["nmcli", "radio", "wifi", "on" if on else "off"])
+                if rc == 0:
+                    return f"done adam ✅ wifi {'on' if on else 'off'}", \
+                        True, "action"
+            return "wifi control not found adam", False, "chat"
+        if runner.which("bluetoothctl"):
+            rc, out = runner.capture(
+                ["bluetoothctl", "power", "on" if on else "off"],
+                timeout=15)
+            if rc == 0:
+                return (f"done adam ✅ bluetooth "
+                        f"{'on' if on else 'off'}"), True, "action"
+        if runner.which("rfkill"):
+            rc, out = runner.capture(
+                ["rfkill", "unblock" if on else "block", "bluetooth"])
+            if rc == 0:
+                return (f"done adam ✅ bluetooth "
+                        f"{'on' if on else 'off'}"), True, "action"
+        return "bluetooth control not found adam", False, "chat"
+    if re.search(r"\bbrightness\b", t):
+        arg = None
+        mm = re.search(r"brightness\s+(?:to\s+)?(\d{1,3})\s*%?", t)
+        if mm:
+            arg = f"{max(1, min(100, int(mm.group(1))))}%"
+        elif re.search(r"\b(up|brighter|more)\b", t):
+            arg = "+10%"
+        elif re.search(r"\b(down|darker|less)\b", t):
+            arg = "10%-"
+        if arg and runner.which("brightnessctl"):
+            rc, out = runner.capture(["brightnessctl", "set", arg])
+            if rc == 0:
+                return f"done adam ✅ brightness {arg}", True, "action"
+        return ("brightness control not found here adam "
+                "(PS4 HDMI has none)"), False, "chat"
+    m = re.match(r"(?:set\s+)?wallpaper\s*(?:to\s+)?(\S.*)?$",
+                 _raw_cmd(raw), re.I)
+    if m and "wallpaper" in t:
+        target = (m.group(1) or "").strip()
+        if target.startswith("http"):
+            dest = os.path.expanduser("~/Pictures/wallpaper.jpg")
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if runner.which("curl"):
+                runner.run(["curl", "-L", "--fail", "-o", dest, target],
+                           timeout=120)
+            target = dest
+        path = _expand_path(target) if target else None
+        if not path or not os.path.isfile(path):
+            pics = sorted(glob.glob(os.path.expanduser(
+                "~/Pictures/*.[jp][pn]g")), key=os.path.getmtime)
+            path = pics[-1] if pics else None
+        if not path:
+            return "which picture adam? give me a path or link", False, "chat"
+        done = False
+        if runner.which("xfconf-query"):
+            rc, out = runner.capture(["xfconf-query", "-c",
+                                      "xfce4-desktop", "-l"])
+            for prop in out.splitlines():
+                if "last-image" in prop:
+                    r2, _ = runner.capture(
+                        ["xfconf-query", "-c", "xfce4-desktop", "-p",
+                         prop.strip(), "-s", path])
+                    done = done or r2 == 0
+        if runner.which("gsettings"):
+            rc, _ = runner.capture(
+                ["gsettings", "set", "org.gnome.desktop.background",
+                 "picture-uri", "file://" + path])
+            done = done or rc == 0
+        if done:
+            return "done adam ✅ wallpaper changed", True, "action"
+        return "couldn't set wallpaper here adam", False, "chat"
+
+    # ---- play music / song, pause
+    if re.search(r"\b(pause|stop)\b.*\b(music|song)\b", t) or \
+            t in ("pause", "stop music"):
+        if runner.which("playerctl"):
+            runner.capture(["playerctl", "pause"])
+        if runner.which("pkill"):
+            runner.capture(["pkill", "-x", "mpv"])
+        return "done adam ✅ music paused", True, "action"
+    m = re.match(r"play\s+(?:music\s+|song\s+|me\s+)?(.+)$", t)
+    if m and "pomodoro" not in t and not re.search(
+            r"\b(game|games|steam|sonic|roblox|minecraft)\b", t):
+        query = m.group(1).strip()
+        if query in ("music", "a song", "something", ""):
+            if runner.which("playerctl"):
+                rc, _ = runner.capture(["playerctl", "play"])
+                if rc == 0:
+                    return "done adam ✅ music playing 🎵", True, "action"
+            query = "lofi hip hop"
+        if runner.which("mpv"):
+            runner.popen(["mpv", "--no-video",
+                          f"ytdl://ytsearch1:{query}"])
+            return f"done adam ✅ playing {query} 🎵", True, "action"
+        reply, did = _open_url(
+            "https://www.youtube.com/results?search_query=" +
+            urllib.parse.quote_plus(query), runner, f"youtube: {query}")
+        return reply, did, "action" if did else "chat"
+
+    # ---- search the web
+    m = re.match(r"(?:search|google|look up|find)\s+(?:for\s+)?(.+)$", t)
+    if m and not re.search(r"\b(file|folder)\b", t):
+        q = m.group(1).strip()
+        reply, did = _open_url(
+            "https://www.google.com/search?q=" +
+            urllib.parse.quote_plus(q), runner, f"search: {q}")
+        return reply, did, "action" if did else "chat"
+
+    # ---- system info: cpu / temp
+    if re.search(r"\b(temperature|temp|how hot)\b", t):
+        for f in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+            try:
+                v = int(open(f).read().strip()) / 1000.0
+                return f"temp {v:.0f}°C adam 🌡️", True, "chat"
+            except Exception:
+                pass
+        if runner.which("sensors"):
+            rc, out = runner.capture(["sensors"])
+            if out:
+                return out[:400], True, "chat"
+        return "no temp sensor readable here adam", False, "chat"
+    if re.search(r"\bcpu\b", t):
+        try:
+            load = os.getloadavg()
+            return (f"CPU load adam: {load[0]:.2f} / {load[1]:.2f} / "
+                    f"{load[2]:.2f} (1/5/15 min)"), True, "chat"
+        except Exception:
+            return "couldn't read CPU adam", False, "chat"
+
 
     # explicit shell in a terminal: "type neofetch in terminal"
     m = re.match(r"(?:type|run|write)\s+(.+?)\s+in\s+(?:the\s+)?terminal$", t)
@@ -475,15 +1278,22 @@ def execute_action(text, runner=None):
                     "in our chat and I fix it with you.\n"
                     "Here I can also DO things: try 'open terminal'."), True, "chat"
         return ("I do things adam, just ask, no permission popups:\n"
-                "• open terminal / browser / files / steam / discord…\n"
-                "• close steam\n"
-                "• volume up / down / mute / volume 50\n"
-                "• screenshot · lock screen · show desktop\n"
+                "• install discord and launch it · uninstall vlc\n"
+                "• update discord · update everything\n"
+                "• open / close / restart terminal, steam, browser…\n"
+                "• download <link> · git clone owner/repo\n"
+                "• create folder games in Downloads\n"
+                "• create note todo saying buy milk\n"
+                "• move / rename / copy / zip / unzip files\n"
+                "• search cute cats · open youtube.com\n"
+                "• play calm down rema · pause music\n"
+                "• volume / brightness · wifi off · bluetooth on\n"
+                "• set wallpaper <picture> · screenshot · lock screen\n"
+                "• kill steam · clean trash · pip install requests\n"
                 "• run neofetch · type ls in terminal\n"
-                "• open youtube.com\n"
-                "• time · disk · battery · ram\n"
-                "• feed / play / pet · start pomodoro\n"
-                "• maths: whats 12*7 · tell me a joke"), True, "chat"
+                "• time · disk · ram · cpu · temp · battery\n"
+                "• feed / play / pet · start pomodoro · whats 12*7"), \
+            True, "chat"
 
     # conversation (Kotlin replies + a bit more)
     if re.search(r"^(hi|hello|hey|yo|hallo|selam)\b", t):
@@ -519,20 +1329,41 @@ def execute_action(text, runner=None):
         return ("I'm chad living in this cat window on your Ubuntu 🐱 "
                 "I do actions here, big thinking in our Muse chat"), True, "chat"
     if re.search(r"\b(how old are you|your age)\b", t):
-        return "born today adam, Pixel Cat v2.2 🐱", True, "chat"
+        return "born today adam, Pixel Cat v2.3 🐱", True, "chat"
+    # unknown: best effort before giving up — app named in the sentence?
+    for known in list(APP_CANDIDATES) + list(KNOWN_INSTALLS):
+        if re.search(r"\b" + re.escape(known) + r"\b", t) and \
+                re.search(r"\b(open|launch|start|show|go|want|need)\b", t):
+            reply, did = _open_app(known, runner)
+            if did:
+                return reply, True, "action"
+    # a bare command that exists on PATH? run it
+    words = t.split()
+    if 1 <= len(words) <= 3 and runner.which(words[0]) and \
+            words[0] not in ("rm", "sudo", "sh", "bash", "dd", "mkfs"):
+        running, out = runner.run_shell(raw.strip())
+        if running:
+            return f"done adam — `{raw.strip()}` is running", True, "action"
+        if out:
+            return f"done adam:\n{out[:600]}", True, "action"
+        return f"done adam — ran `{raw.strip()}`", True, "action"
     # unknown question: be honest, no canned loop
     if raw.strip().endswith("?") or re.match(
             r"(what|why|how|when|where|who|which|can|could|do|does|is|are|will|should)\b", t):
-        return ("I don't know that one yet adam 🐱 ask me here in Muse chat "
-                "and I answer properly. Here I do: open apps, maths, "
-                "volume, screenshot — say 'what can you do'"), False, "chat"
-    return ("got it adam 🐱 try 'open terminal', 'whats 12*7' "
-            "or 'what can you do'"), False, "chat"
+        return ("I don't know that one yet adam 🐱 ask me in Muse chat "
+                "and I answer properly. Here I DO things: install apps, "
+                "open/close, files, music, maths — "
+                "say 'what can you do'"), False, "chat"
+    return ("hmm adam, I didn't get that one 🐱 try 'install discord "
+            "and launch it', 'open terminal' or 'what can you do'"), \
+        False, "chat"
 
 
 # CLI action hook (also used to test on Ubuntu): pixelcat --do "open terminal"
 if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] in ("--do", "--action"):
-    reply, did, _kind = execute_action(" ".join(sys.argv[2:]))
+    reply, did, _kind = execute_action(
+        " ".join(sys.argv[2:]),
+        progress=lambda msg: print(msg, flush=True))
     print(reply)
     sys.exit(0 if did else 1)
 if __name__ == "__main__" and "--version" in sys.argv:
@@ -540,7 +1371,7 @@ if __name__ == "__main__" and "--version" in sys.argv:
     sys.exit(0)
 
 # ---------------------------------------------------------------- Qt app
-from PyQt5.QtCore import Qt, QTimer, QRect, QPoint, QRectF
+from PyQt5.QtCore import Qt, QTimer, QRect, QPoint, QRectF, pyqtSignal
 from PyQt5.QtGui import (QPainter, QColor, QFont, QPixmap, QTransform,
                          QBrush, QRadialGradient, QPen)
 from PyQt5.QtWidgets import (QApplication, QWidget, QMenu, QVBoxLayout,
@@ -655,6 +1486,9 @@ def asset_dir():
 
 class ChatWindow(QWidget):
     """Kotlin ChadChatScreen, Material 3 dark, no browser button."""
+    progress_msg = pyqtSignal(str)
+    action_done = pyqtSignal(str, bool, str)
+
     def __init__(self, cat):
         super().__init__()
         self.cat = cat
@@ -758,6 +1592,9 @@ class ChatWindow(QWidget):
         self.controller.on_jump = lambda: self.cat.set_anim("jump", 1.2)
         self.controller.on_cheer = lambda: (self.cat.set_anim("jump", 1.2),
                                             self.cat.spawn_hearts(4))
+        self.progress_msg.connect(
+            lambda msg: self.add_bubble(msg, mine=False))
+        self.action_done.connect(self._finish_action)
         self.refresh_mood()
 
     # -- chat behaviour
@@ -804,27 +1641,47 @@ class ChatWindow(QWidget):
         self.controller.jump()
         self.cat.set_anim("jump", 1.2)
 
+        if is_long_action(text):
+            # install/download/update/... in a thread, UI stays alive,
+            # progress bubbles in chat, no permission popups
+            self.add_bubble("on it adam… 🐱", mine=False)
+
+            def work():
+                try:
+                    answer, did, kind = execute_action(
+                        text,
+                        progress=lambda m: self.progress_msg.emit(m))
+                except Exception as e:
+                    answer, did, kind = f"that broke adam 😭 {e}", \
+                        False, "chat"
+                self.action_done.emit(answer, did, kind)
+            threading.Thread(target=work, daemon=True).start()
+            return
+
         def reply():
             answer, did, kind = execute_action(text)
-            if kind == "feed":
-                self.cat.feed()
-            elif kind == "play":
-                self.cat.play()
-            elif kind == "pet":
-                self.cat.pet()
-            elif kind == "pomodoro":
-                self.cat.start_pomo()
-            elif kind == "pomodoro-stop":
-                self.cat.stop_pomo()
-            elif kind == "stretch":
-                self.cat.set_anim("stretch", 2.6)
-                self.cat.say("stretch time!", 4)
-            if did:
-                self.controller.cheer()
-                self.cat.spawn_hearts(4)
-            self.refresh_mood()
-            self.add_bubble(answer, mine=False)
+            self._finish_action(answer, did, kind)
         QTimer.singleShot(450, reply)
+
+    def _finish_action(self, answer, did, kind):
+        if kind == "feed":
+            self.cat.feed()
+        elif kind == "play":
+            self.cat.play()
+        elif kind == "pet":
+            self.cat.pet()
+        elif kind == "pomodoro":
+            self.cat.start_pomo()
+        elif kind == "pomodoro-stop":
+            self.cat.stop_pomo()
+        elif kind == "stretch":
+            self.cat.set_anim("stretch", 2.6)
+            self.cat.say("stretch time!", 4)
+        if did:
+            self.controller.cheer()
+            self.cat.spawn_hearts(4)
+        self.refresh_mood()
+        self.add_bubble(answer, mine=False)
 
     # drag by card background / header
     def mousePressEvent(self, e):
@@ -1018,10 +1875,7 @@ class Cat(QWidget):
             p.translate(W // 2, H // 2)
             p.rotate(6 * math.sin(self.tick / 1.6))
             p.translate(-W // 2, -H // 2)
-        # soft mint glow so black cat pops on dark desktop
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(120, 255, 210, 22))
-        p.drawEllipse(QRectF(x - 14, y - 10, CAT_W + 28, cat_h + 22))
+        # transparent background only, no glow circle (Adam v2.3)
         # face mouse / walk direction
         cur = self.cursor().pos()
         ctr = self.mapToGlobal(self.rect().center())
