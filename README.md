@@ -1,64 +1,41 @@
-# Pixel Cat 🖤🐱
+# Pixel Cat v2.4 🖤🐱
 
-🔒 This is Adam's private repo.
+Small black pixel cat desktop pet for Linux. The chat window is **chad in a
+window, not the browser**: ask and it does it, no permission popups.
+One cat only, transparent background (no glow circle).
 
-![Pixel Cat icon](assets/pixelcat-icon.svg)
-
-![Pixel Cat preview](assets/pixelcat-preview.svg)
-
-A tiny black pixel cat desktop pet for Linux (PyQt5).
-**The chat window is chad in a window, not the browser.**
-Ask and it does it, no permission popups.
-
-## v2.3 — chad does actions (install apps too)
-Material 3 dark chat ported from Adam's Kotlin files in this repo
-(`PixelCat.kt` + `ChadChatScreen.kt`): walking/blinking/tail-wagging cat,
-Feed / Play / Pet chips, mood hearts, pill "Ask chad" input.
-No browser button.
-
-Type in chat:
-- `can you install discord and launch it` · `uninstall vlc` · `update everything`
-- `can you open the terminal` · `open browser / files / steam / discord`
-- `download <link>` · `create folder/note` · `move/rename/zip` · `play <song>`
-- `search <thing>` · `wifi off` · `brightness up` · `kill steam` · `clean trash`
-- `close steam` · `volume up` · `mute` · `volume 50`
-- `screenshot` · `lock screen` · `show desktop`
-- `run neofetch` · `type ls in terminal`
-- `open youtube.com` · `what time is it` · `disk` · `battery` · `ram`
-- `what can you do` for the full list
-- `tell me whats 1+1` · `12*7` · `50% of 200` — maths answered in chat
-- One cat only: big Kotlin-style desktop cat + header avatar, transparent background, no glow circle
-
-Only disk-wiping commands (like `rm -rf /`) are refused.
-Shutdown/reboot only when clearly asked.
-
-Desktop cat keeps Adam's sprite poses: typing on keys, walk, stretch,
-jump, toilet paper. Click = pet, double-click = chat, drag = wiggle,
-Pomodoro 25/5, naps when idle.
-
-> Sprite PNGs + .deb/.tar.gz are binary and live in the release package
-> (`pixelcat_2.3_amd64.deb`), not in this text repo.
+Material 3 dark chat ported from Adam's Kotlin files
+(`PixelCat.kt` + `ChadChatScreen.kt`, in the GitHub repo).
 
 ## Install (Ubuntu)
-```bash
-sudo apt install ./pixelcat_2.3_amd64.deb
-```
-Then open **Pixel Cat**. Backup: extract tar.gz, run `./install.sh`.
+1. Double-click `pixelcat_2.4_amd64.deb` → Install
+   (or in Downloads: `sudo apt install ./pixelcat_2.4_amd64.deb`)
+2. Open **Pixel Cat** from the app menu.
 
-## Run from source
-```bash
-sudo apt install python3-pyqt5 python3-pynput
-python3 pixelcat.py            # sprites expected in ./assets/ (in the .deb)
-python3 pixelcat.py --do "open terminal"   # one action, no window
-```
-pynput optional: without it, no global typing reaction.
+Backup: extract `pixelcat-2.4.tar.gz`, run `./install.sh` (no password).
 
-## Controls
-| Action | Result |
-|---|---|
-| Click cat | Pet, hearts |
-| Double-click | Chat window |
-| Drag | Move, wiggle |
-| Right-click | Chat / Feed / Play / Pet / Pomodoro / Quit |
+## Use
+- Click cat = pet (hearts, purr) · Double-click = chat · Drag = move
+- Right-click = Chat with chad, Feed / Play / Pet, Pomodoro 25/5, Stretch, Quit
+- She types when you type, walks/stretches/jumps by herself, naps when idle.
 
-MIT License.
+## Ask chad, he does it (not just examples)
+Type in the chat, no permission questions:
+- `can you install discord and launch it` · `uninstall vlc`
+- `update discord` · `update everything` · `did you install it`
+- `open terminal / browser / files / steam` · `close steam` · `restart steam`
+- `download <link>` · `git clone owner/repo` · `pip install requests`
+- `create folder games in Downloads` · `create note todo saying buy milk`
+- `move ~/file.txt to Downloads` · `rename a.txt to b.txt` · `zip ~/folder`
+- `search cute cats` · `open youtube.com` · `play calm down rema`
+- `volume up` · `brightness down` · `wifi off` · `bluetooth on`
+- `set wallpaper ~/Pictures/w.jpg` · `screenshot` · `lock screen`
+- `kill steam` · `clean trash` · `run neofetch` · `type ls in terminal`
+- `time` · `disk` · `ram` · `cpu` · `temp` · `battery`
+- `tell me whats 1+1` · `12*7` · `what can you do` for the full list
+
+Installs show progress in chat and don't freeze the window.
+Only disk-wiping commands (like `rm -rf /`) are refused.
+Shutdown/reboot only when you clearly say it.
+
+Remove: `sudo apt remove pixelcat`

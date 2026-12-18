@@ -1,12 +1,12 @@
 Package: pixelcat
-Version: 2.3
+Version: 2.4
 Section: utils
 Priority: optional
 Architecture: all
 Depends: python3, python3-pyqt5
 Recommends: python3-pynput
 Maintainer: Adam
-Description: Pixel Cat v2.3 desktop pet for Linux, chad in a window
+Description: Pixel Cat v2.4 desktop pet for Linux, chad in a window
  Small interactive black pixel cat with Material 3 dark chat ported from
  Adam's Kotlin files. Ask in chat and it does it with no permission
  popups: install/uninstall/update apps, open/close apps, files, music,

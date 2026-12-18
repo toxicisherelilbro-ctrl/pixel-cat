@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pixel Cat v2.3: chad in a window, on your Linux desktop.
+"""Pixel Cat v2.4: chad in a window, on your Linux desktop.
 
 Port of Adam's Kotlin files (PixelCat.kt + ChadChatScreen.kt) to PyQt5:
 Material 3 dark chat card (one cat only: desktop sprite + header avatar),
@@ -18,7 +18,7 @@ import shutil, subprocess, sys, time
 import threading
 import urllib.parse
 
-VERSION = "2.3"
+VERSION = "2.4"
 CFG = os.path.expanduser("~/.config/pixelcat.json")
 W, H = 230, 215
 CAT_W = 168
@@ -1304,7 +1304,7 @@ def execute_action(text, runner=None, progress=None):
         if "help me with this" in t or t.startswith("can you help"):
             return ("yes adam — tell me what it is, or send photo / error "
                     "in our chat and I fix it with you.\n"
-                    "Here I can also DO things: try 'open terminal'."), True, "chat"
+                    "Here I can also DO things for you, just ask."), True, "chat"
         return ("I do things adam, just ask, no permission popups:\n"
                 "• install discord and launch it · uninstall vlc\n"
                 "• update discord · update everything\n"
@@ -1325,7 +1325,7 @@ def execute_action(text, runner=None, progress=None):
 
     # conversation (Kotlin replies + a bit more)
     if re.search(r"^(hi|hello|hey|yo|hallo|selam)\b", t):
-        return "yo adam! what you need? try 'open terminal'", True, "chat"
+        return "yo adam! what you need?", True, "chat"
     if re.search(r"\b(sad|tired|bored|angry)\b", t):
         return "pet me, drink water, small break. you got this adam 💙", True, "pet"
     if re.search(r"\b(thank|thanks|ty)\b", t):
@@ -1357,7 +1357,7 @@ def execute_action(text, runner=None, progress=None):
         return ("I'm chad living in this cat window on your Ubuntu 🐱 "
                 "I do actions here, big thinking in our Muse chat"), True, "chat"
     if re.search(r"\b(how old are you|your age)\b", t):
-        return "born today adam, Pixel Cat v2.3 🐱", True, "chat"
+        return "born today adam, Pixel Cat v2.4 🐱", True, "chat"
     # unknown: best effort before giving up — app named in the sentence?
     for known in list(APP_CANDIDATES) + list(KNOWN_INSTALLS):
         if re.search(r"\b" + re.escape(known) + r"\b", t) and \
@@ -1382,8 +1382,7 @@ def execute_action(text, runner=None, progress=None):
                 "and I answer properly. Here I DO things: install apps, "
                 "open/close, files, music, maths — "
                 "say 'what can you do'"), False, "chat"
-    return ("hmm adam, I didn't get that one 🐱 try 'install discord "
-            "and launch it', 'open terminal' or 'what can you do'"), \
+    return "hmm adam, I didn't get that one 🐱 say it another way?", \
         False, "chat"
 
 
@@ -1910,7 +1909,7 @@ class Cat(QWidget):
             p.translate(W // 2, H // 2)
             p.rotate(6 * math.sin(self.tick / 1.6))
             p.translate(-W // 2, -H // 2)
-        # transparent background only, no glow circle (Adam v2.3)
+        # transparent background only, no glow circle (Adam v2.3, kept v2.4)
         # face mouse / walk direction
         cur = self.cursor().pos()
         ctr = self.mapToGlobal(self.rect().center())
