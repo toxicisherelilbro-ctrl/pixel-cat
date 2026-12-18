@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Pixel Cat v2.1: chad in a window, on your Linux desktop.
+"""Pixel Cat v2.2: chad in a window, on your Linux desktop.
 
 Port of Adam's Kotlin files (PixelCat.kt + ChadChatScreen.kt) to PyQt5:
-Material 3 dark chat card, walking/blinking/tail-wagging pixel cat,
+Material 3 dark chat card (one cat only: desktop sprite + header avatar),
 Feed/Play/Pet chips, pill "Ask chad" input. No browser button.
 
 Ask and it does it, no permission popups: "open terminal", "close steam",
@@ -13,7 +13,7 @@ pynput is optional (global typing/scroll reactions).
 import configparser, datetime, glob, json, math, os, random, re, shlex
 import shutil, subprocess, sys, time
 
-VERSION = "2.1"
+VERSION = "2.2"
 CFG = os.path.expanduser("~/.config/pixelcat.json")
 W, H = 190, 185
 CAT_W = 112
@@ -24,9 +24,14 @@ BUBBLES = ["you got this adam", "mrrp!", "hi adam", "drink water",
            "stretch a little?", "i believe in you", "purr purr"]
 ASSET_NAMES = ["press-right-1", "press-right-2", "walk", "stretch",
                "jump-start", "jump", "toilet-paper-1", "toilet-paper-2"]
-REPLIES = ["yes adam — send photo / error,\nI fix it with you",
-           "got it. tell me more, I'm listening",
-           "on it. what did you try so far?"]
+JOKES = ["why did the cat sit on the computer? to keep an eye on the mouse 🐱",
+         "what do cats eat for breakfast? mice krispies 😭",
+         "why was the cat so good at games? she had 9 lives",
+         "what's a cat's favourite colour? purr-ple 🖤"]
+FACTS = ["cats sleep about 70% of their lives adam. professional nappers 🐱",
+         "a cat's nose print is unique, like your fingerprint",
+         "cats can jump about 6 times their own length",
+         "the first cat in space was Félicette, in 1963 🚀"]
 
 # ---------------------------------------------------------------- actions
 APP_CANDIDATES = {
@@ -229,6 +234,66 @@ def _is_catastrophic(cmd):
     return any(re.search(p, cmd) for p in CATASTROPHIC)
 
 
+# ---------------------------------------------------------------- math
+import ast as _ast
+_MATH_OPS = {_ast.Add: lambda a, b: a + b, _ast.Sub: lambda a, b: a - b,
+             _ast.Mult: lambda a, b: a * b, _ast.Div: lambda a, b: a / b,
+             _ast.Mod: lambda a, b: a % b, _ast.Pow: lambda a, b: a ** b,
+             _ast.FloorDiv: lambda a, b: a // b}
+
+def _eval_math(node):
+    if isinstance(node, _ast.Expression):
+        return _eval_math(node.body)
+    if isinstance(node, _ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if isinstance(node, _ast.UnaryOp) and isinstance(node.op, (_ast.UAdd, _ast.USub)):
+        v = _eval_math(node.operand)
+        return v if isinstance(node.op, _ast.UAdd) else -v
+    if isinstance(node, _ast.BinOp) and type(node.op) in _MATH_OPS:
+        a, b = _eval_math(node.left), _eval_math(node.right)
+        if isinstance(node.op, _ast.Pow) and (abs(b) > 12 or abs(a) > 10000):
+            raise ValueError("too big")
+        return _MATH_OPS[type(node.op)](a, b)
+    raise ValueError("not math")
+
+def _fmt_num(v):
+    if isinstance(v, float) and v.is_integer() and abs(v) < 1e15:
+        return str(int(v))
+    return ("%.10f" % v).rstrip("0").rstrip(".") if isinstance(v, float) else str(v)
+
+def try_math(text):
+    """'tell me whats 1+1' / '12*7' / 'what is 100/4' -> reply or None."""
+    t = text.strip().lower().strip("?.! ")
+    t = re.sub(r"^(can you|could you|please|pls|hey chad|chad|yo)[ ,]+", "", t)
+    t = re.sub(r"^(tell me|calculate|compute|solve|work out)[ ,]+", "", t)
+    t = re.sub(r"^(what'?s|what is|how much is|how many is)[ ,]+", "", t)
+    t = t.replace("divided by", "/").replace("multiplied by", "*")
+    t = re.sub(r"\bplus\b", "+", t); t = re.sub(r"\bminus\b", "-", t)
+    t = re.sub(r"\btimes\b", "*", t); t = re.sub(r"\bover\b", "/", t)
+    t = t.replace("×", "*").replace("÷", "/").replace(",", ".")
+    t = re.sub(r"(\d)\s*x\s*(\d)", r"\1*\2", t)
+    t = re.sub(r"^(sqrt|square root of)\s*\(?([\d.]+)\)?$", r"\2**0.5", t)
+    t = re.sub(r"([\d.]+)\s*%\s*of\s*([\d.]+)", r"(\1/100*\2)", t)
+    m = re.search(r"(-?[\d(][\d\s+\-*/().%^]*[\d)])", t)
+    if not m:
+        return None
+    expr = m.group(1).strip().replace("^", "**").replace("%", "/100*")
+    # only treat as math if there's an operator (or it was a sqrt)
+    if not re.search(r"[+\-*/]", expr):
+        return None
+    if re.search(r"[^\d\s+\-*/().]", expr):
+        return None
+    try:
+        val = _eval_math(_ast.parse(expr, mode="eval"))
+    except ZeroDivisionError:
+        return "can't divide by zero adam 😭 even cats can't"
+    except Exception:
+        return None
+    pretty = re.sub(r"\s*([+\-*/])\s*", r" \1 ", expr.replace("**", "^"))
+    pretty = pretty.replace("*", "×").replace("/", "÷").strip()
+    return f"{pretty} = {_fmt_num(val)} adam"
+
+
 def execute_action(text, runner=None):
     """Understand Adam, do it, return (reply, did_something, kind).
 
@@ -238,6 +303,11 @@ def execute_action(text, runner=None):
     runner = runner or Runner()
     raw = text.strip()
     t = _norm(raw)
+
+    # math first: "tell me whats 1+1" -> "1 + 1 = 2 adam"
+    math_reply = try_math(raw)
+    if math_reply:
+        return math_reply, True, "chat"
 
     # explicit shell in a terminal: "type neofetch in terminal"
     m = re.match(r"(?:type|run|write)\s+(.+?)\s+in\s+(?:the\s+)?terminal$", t)
@@ -412,7 +482,8 @@ def execute_action(text, runner=None):
                 "• run neofetch · type ls in terminal\n"
                 "• open youtube.com\n"
                 "• time · disk · battery · ram\n"
-                "• feed / play / pet · start pomodoro"), True, "chat"
+                "• feed / play / pet · start pomodoro\n"
+                "• maths: whats 12*7 · tell me a joke"), True, "chat"
 
     # conversation (Kotlin replies + a bit more)
     if re.search(r"^(hi|hello|hey|yo|hallo|selam)\b", t):
@@ -428,7 +499,35 @@ def execute_action(text, runner=None):
                 "or tap the Sonic.EXE icon"), True, "chat"
     if re.search(r"\b(who are you|your name)\b", t):
         return "I'm chad, in the cat window 🐱 ask me to do things", True, "chat"
-    return random.choice(REPLIES), False, "chat"
+    if re.search(r"\bhow are you\b", t):
+        return "purring and ready adam 🖤 how are you?", True, "pet"
+    if re.search(r"\b(joke|funny)\b", t):
+        return random.choice(JOKES), True, "chat"
+    if re.search(r"\b(fact|interesting)\b", t):
+        return random.choice(FACTS), True, "chat"
+    if re.search(r"\b(weather|rain|sunny|temperature outside)\b", t):
+        return ("I can't see the weather from inside the cat window adam. "
+                "say 'open google' and check there, or ask me in Muse chat"), True, "chat"
+    m = re.match(r"(?:how do you spell|spell)\s+(\w+)$", t)
+    if m:
+        w = m.group(1)
+        return f"{w}: {'-'.join(w.upper())} adam", True, "chat"
+    m = re.match(r"(?:reverse|backwards?)\s+(.+)$", t)
+    if m:
+        return f"{m.group(1)[::-1]} adam", True, "chat"
+    if re.search(r"\b(where are you|are you (real|alive|an ai))\b", t):
+        return ("I'm chad living in this cat window on your Ubuntu 🐱 "
+                "I do actions here, big thinking in our Muse chat"), True, "chat"
+    if re.search(r"\b(how old are you|your age)\b", t):
+        return "born today adam, Pixel Cat v2.2 🐱", True, "chat"
+    # unknown question: be honest, no canned loop
+    if raw.strip().endswith("?") or re.match(
+            r"(what|why|how|when|where|who|which|can|could|do|does|is|are|will|should)\b", t):
+        return ("I don't know that one yet adam 🐱 ask me here in Muse chat "
+                "and I answer properly. Here I do: open apps, maths, "
+                "volume, screenshot — say 'what can you do'"), False, "chat"
+    return ("got it adam 🐱 try 'open terminal', 'whats 12*7' "
+            "or 'what can you do'"), False, "chat"
 
 
 # CLI action hook (also used to test on Ubuntu): pixelcat --do "open terminal"
@@ -544,80 +643,6 @@ class PixelCatAvatar(QWidget):
                        body=QColor(MINT), eye=QColor("#10201C"))
 
 
-class WalkingCat(QWidget):
-    """Kotlin WalkingCat: roams, blinks, tail wags, jumps, cheers."""
-    def __init__(self, controller, parent=None):
-        super().__init__(parent)
-        self.controller = controller
-        self.setFixedHeight(96)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.x_pos = 120.0
-        self.target = 120.0
-        self.facing_right = True
-        self.walking = False
-        self.happy_until = 0
-        self.jump_start = 0
-        self.next_wander = time.time() + 1.5
-        self.start = time.time()
-        controller.on_jump = self._jump
-        controller.on_cheer = self._cheer
-        t = QTimer(self); t.timeout.connect(self.update); t.start(50)
-
-    def _jump(self):
-        self.jump_start = time.time()
-
-    def _cheer(self):
-        self.happy_until = time.time() + 1.6
-        self._jump()
-
-    def mousePressEvent(self, e):
-        self.controller.cheer()
-
-    def paintEvent(self, _):
-        now = time.time()
-        ms = int((now - self.start) * 1000)
-        max_x = max(0, self.width() - 110)
-        if now > self.next_wander and not self.walking and max_x > 0:
-            self.target = random.uniform(0, max_x)
-            self.facing_right = self.target > self.x_pos
-            self.walking = True
-        if self.walking:
-            step = 2.2
-            if abs(self.target - self.x_pos) <= step:
-                self.x_pos = self.target
-                self.walking = False
-                self.next_wander = now + random.uniform(1.5, 4.0)
-            else:
-                self.x_pos += step if self.target > self.x_pos else -step
-        happy = now < self.happy_until
-        blink = ms % 3800 < 140
-        eyes = "happy" if happy else "blink" if blink else "open"
-        legs = 1 + (ms // 170) % 2 if self.walking else 0
-        tail = TAIL_ORDER[(ms // (110 if happy else 260)) % 4]
-        bob = -abs(math.sin(ms / 85.0)) * 4 if self.walking \
-            else -math.sin(ms / 380.0) * 3
-        jump_y = 0.0
-        jt = now - self.jump_start
-        if 0 <= jt < 0.42:
-            jump_y = -30 * math.sin(math.pi * jt / 0.42)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        size = 110
-        y = self.height() - size * 16 / 22 - 4 + bob + jump_y
-        grad = QRadialGradient(self.x_pos + size / 2, y + size * 0.45,
-                               size * 0.6)
-        grad.setColorAt(0, QColor(90, 170, 255, 102))
-        grad.setColorAt(1, QColor(90, 170, 255, 0))
-        p.setPen(Qt.NoPen); p.setBrush(QBrush(grad))
-        p.drawEllipse(QRectF(self.x_pos - 20, y - 25, size + 40, size))
-        p.save()
-        if not self.facing_right:
-            p.translate(self.x_pos + size, 0); p.scale(-1, 1)
-            p.translate(-self.x_pos, 0)
-        draw_pixel_cat(p, QRectF(self.x_pos, y, size, size * 16 / 22),
-                       eyes=eyes, legs=legs, tail=tail)
-        p.restore()
-
 
 def asset_dir():
     here = os.path.dirname(os.path.abspath(__file__))
@@ -638,7 +663,7 @@ class ChatWindow(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint |
                             Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.resize(400, 660)
+        self.resize(400, 564)
         self.drag = None
         self.setStyleSheet(f"""
           QFrame#card{{background:{CARD};border:1px solid #333238;
@@ -729,8 +754,10 @@ class ChatWindow(QWidget):
         prow.addWidget(send)
         lay.addWidget(pill)
 
-        self.walking = WalkingCat(self.controller)
-        outer.addWidget(self.walking)
+        # ONE cat only: jump/cheer animate the desktop sprite cat
+        self.controller.on_jump = lambda: self.cat.set_anim("jump", 1.2)
+        self.controller.on_cheer = lambda: (self.cat.set_anim("jump", 1.2),
+                                            self.cat.spawn_hearts(4))
         self.refresh_mood()
 
     # -- chat behaviour

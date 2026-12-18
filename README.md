@@ -10,7 +10,7 @@ A tiny black pixel cat desktop pet for Linux (PyQt5).
 **The chat window is chad in a window, not the browser.**
 Ask and it does it, no permission popups.
 
-## v2.1 — chad does actions
+## v2.2 — chad does actions
 Material 3 dark chat ported from Adam's Kotlin files in this repo
 (`PixelCat.kt` + `ChadChatScreen.kt`): walking/blinking/tail-wagging cat,
 Feed / Play / Pet chips, mood hearts, pill "Ask chad" input.
@@ -23,6 +23,8 @@ Type in chat:
 - `run neofetch` · `type ls in terminal`
 - `open youtube.com` · `what time is it` · `disk` · `battery` · `ram`
 - `what can you do` for the full list
+- `tell me whats 1+1` · `12*7` · `50% of 200` — maths answered in chat
+- One cat only: desktop sprite cat + header avatar
 
 Only disk-wiping commands (like `rm -rf /`) are refused.
 Shutdown/reboot only when clearly asked.
@@ -32,11 +34,11 @@ jump, toilet paper. Click = pet, double-click = chat, drag = wiggle,
 Pomodoro 25/5, naps when idle.
 
 > Sprite PNGs + .deb/.tar.gz are binary and live in the release package
-> (`pixelcat_2.1_amd64.deb`), not in this text repo.
+> (`pixelcat_2.2_amd64.deb`), not in this text repo.
 
 ## Install (Ubuntu)
 ```bash
-sudo apt install ./pixelcat_2.1_amd64.deb
+sudo apt install ./pixelcat_2.2_amd64.deb
 ```
 Then open **Pixel Cat**. Backup: extract tar.gz, run `./install.sh`.
 
