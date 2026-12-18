@@ -2224,6 +2224,7 @@ class Cat(QWidget):
 
 
 if __name__ == "__main__":
+    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     cat = Cat(); cat.show()
     if "--muse" in sys.argv:
